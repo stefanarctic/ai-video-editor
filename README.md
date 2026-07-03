@@ -56,5 +56,3 @@ Requires a Chromium-based browser (Chrome/Edge 94+) for full WebCodecs support. 
 - Electron desktop shell with a local MCP server so agents (Claude, Cursor, Codex) can operate the timeline
 - Transitions, keyframes, and audio waveforms
 - ffmpeg.wasm import fallback for exotic formats
-"# ai-video-editor" 
-"# ai-video-editor" 
