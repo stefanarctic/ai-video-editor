@@ -1,8 +1,15 @@
 import { create } from 'zustand';
-import type { Clip, MediaAsset, Track, TrackKind } from '../types';
-import { DEFAULT_TEXT_STYLE, DEFAULT_TRANSFORM, clipEnd, maxClipDuration, sourceTimeAt } from '../types';
-import { uid, clamp } from '../lib/util';
-import { mediaEngine } from '../lib/mediaEngine';
+import type { CaptionSegment, MediaAsset, TimelineClip, Track, TrackKind } from '../types';
+import {
+  DEFAULT_CAPTION_STYLE,
+  DEFAULT_TEXT_STYLE,
+  DEFAULT_TRANSFORM,
+  clipEnd,
+  maxClipDuration,
+  sourceTimeAt,
+} from '../types';
+import { clamp, uid } from '../lib/util';
+import { mediaRuntime } from '../lib/media/mediaRuntime';
 
 const MAX_HISTORY = 100;
 const DEFAULT_IMAGE_DURATION = 4;
@@ -13,40 +20,25 @@ interface TimelineState {
   selectedClipId: string | null;
   past: Track[][];
   future: Track[][];
-
+  commit: () => void;
+  undo: () => void;
+  redo: () => void;
   addTrack: (kind: TrackKind) => void;
   removeTrack: (trackId: string) => void;
   toggleTrackMuted: (trackId: string) => void;
   toggleTrackHidden: (trackId: string) => void;
-
-  addClipFromAsset: (asset: MediaAsset, trackId: string | null, start: number) => void;
-  addTextClip: (start: number) => void;
+  addClipFromAsset: (asset: MediaAsset, trackId: string | null, start: number, commit?: boolean) => string | null;
+  addTextClip: (start: number, text?: string, duration?: number, caption?: boolean, commit?: boolean) => string | null;
+  addCaptionSegments: (segments: CaptionSegment[]) => void;
+  replaceTracks: (tracks: Track[]) => void;
   moveClip: (clipId: string, newStart: number, newTrackId?: string) => void;
   trimClip: (clipId: string, edge: 'start' | 'end', newTime: number) => void;
   splitClipAt: (clipId: string, time: number) => void;
   deleteClip: (clipId: string) => void;
-  updateClip: (clipId: string, patch: Partial<Clip>) => void;
+  updateClip: (clipId: string, patch: Partial<TimelineClip>) => void;
   selectClip: (clipId: string | null) => void;
-
-  /** Snapshot current tracks for undo. Call before a mutation batch. */
-  commit: () => void;
-  undo: () => void;
-  redo: () => void;
-
-  getClip: (clipId: string) => { clip: Clip; track: Track } | null;
+  getClip: (clipId: string) => { clip: TimelineClip; track: Track } | null;
   totalDuration: () => number;
-}
-
-function cloneTracks(tracks: Track[]): Track[] {
-  return structuredClone(tracks);
-}
-
-function makeDefaultTracks(): Track[] {
-  return [
-    { id: uid('track_'), kind: 'video', name: 'V2', muted: false, hidden: false, clips: [] },
-    { id: uid('track_'), kind: 'video', name: 'V1', muted: false, hidden: false, clips: [] },
-    { id: uid('track_'), kind: 'audio', name: 'A1', muted: false, hidden: false, clips: [] },
-  ];
 }
 
 export const useTimelineStore = create<TimelineState>((set, get) => ({
@@ -56,39 +48,39 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
   future: [],
 
   commit: () =>
-    set((s) => ({
-      past: [...s.past.slice(-MAX_HISTORY + 1), cloneTracks(s.tracks)],
+    set((state) => ({
+      past: [...state.past.slice(-MAX_HISTORY + 1), cloneTracks(state.tracks)],
       future: [],
     })),
 
   undo: () =>
-    set((s) => {
-      if (s.past.length === 0) return s;
-      const prev = s.past[s.past.length - 1];
+    set((state) => {
+      if (state.past.length === 0) return state;
+      const previous = state.past[state.past.length - 1];
       return {
-        tracks: prev,
-        past: s.past.slice(0, -1),
-        future: [cloneTracks(s.tracks), ...s.future],
+        tracks: cloneTracks(previous),
+        past: state.past.slice(0, -1),
+        future: [cloneTracks(state.tracks), ...state.future],
         selectedClipId: null,
       };
     }),
 
   redo: () =>
-    set((s) => {
-      if (s.future.length === 0) return s;
-      const next = s.future[0];
+    set((state) => {
+      if (state.future.length === 0) return state;
+      const next = state.future[0];
       return {
-        tracks: next,
-        past: [...s.past, cloneTracks(s.tracks)],
-        future: s.future.slice(1),
+        tracks: cloneTracks(next),
+        past: [...state.past, cloneTracks(state.tracks)],
+        future: state.future.slice(1),
         selectedClipId: null,
       };
     }),
 
   addTrack: (kind) => {
     get().commit();
-    set((s) => {
-      const count = s.tracks.filter((t) => t.kind === kind).length + 1;
+    set((state) => {
+      const count = state.tracks.filter((track) => track.kind === kind).length + 1;
       const track: Track = {
         id: uid('track_'),
         kind,
@@ -97,119 +89,136 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
         hidden: false,
         clips: [],
       };
-      // Video tracks stack on top, audio tracks at the bottom
       return kind === 'video'
-        ? { tracks: [track, ...s.tracks] }
-        : { tracks: [...s.tracks, track] };
+        ? { tracks: [track, ...state.tracks] }
+        : { tracks: [...state.tracks, track] };
     });
   },
 
   removeTrack: (trackId) => {
     get().commit();
-    set((s) => ({ tracks: s.tracks.filter((t) => t.id !== trackId) }));
+    set((state) => ({ tracks: state.tracks.filter((track) => track.id !== trackId) }));
   },
 
   toggleTrackMuted: (trackId) =>
-    set((s) => ({
-      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, muted: !t.muted } : t)),
+    set((state) => ({
+      tracks: state.tracks.map((track) =>
+        track.id === trackId ? { ...track, muted: !track.muted } : track,
+      ),
     })),
 
   toggleTrackHidden: (trackId) =>
-    set((s) => ({
-      tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, hidden: !t.hidden } : t)),
+    set((state) => ({
+      tracks: state.tracks.map((track) =>
+        track.id === trackId ? { ...track, hidden: !track.hidden } : track,
+      ),
     })),
 
-  addClipFromAsset: (asset, trackId, start) => {
-    get().commit();
-    set((s) => {
-      const kind = asset.type === 'image' ? 'image' : asset.type;
-      const wantedTrackKind: TrackKind = asset.type === 'audio' ? 'audio' : 'video';
-      let track = trackId ? s.tracks.find((t) => t.id === trackId) : undefined;
-      if (!track || track.kind !== wantedTrackKind) {
-        track = s.tracks.find((t) => t.kind === wantedTrackKind);
-      }
-      if (!track) return s;
-
-      const clip: Clip = {
-        id: uid('clip_'),
-        kind,
+  addClipFromAsset: (asset, trackId, start, shouldCommit = true) => {
+    if (shouldCommit) get().commit();
+    const clipId = uid('clip_');
+    set((state) => {
+      const wantedKind: TrackKind = asset.kind === 'audio' ? 'audio' : 'video';
+      const track = findTargetTrack(state.tracks, wantedKind, trackId);
+      if (!track) return state;
+      const clip: TimelineClip = {
+        id: clipId,
+        kind: asset.kind,
         assetId: asset.id,
         name: asset.name,
         start: Math.max(0, start),
-        duration: asset.type === 'image' ? DEFAULT_IMAGE_DURATION : asset.duration,
+        duration: asset.kind === 'image' ? DEFAULT_IMAGE_DURATION : Math.max(0.05, asset.duration),
         inPoint: 0,
         speed: 1,
-        opacity: 1,
         volume: 1,
+        opacity: 1,
         transform: { ...DEFAULT_TRANSFORM },
         text: null,
       };
-      const tid = track.id;
       return {
-        tracks: s.tracks.map((t) => (t.id === tid ? { ...t, clips: [...t.clips, clip] } : t)),
+        tracks: state.tracks.map((item) =>
+          item.id === track.id ? { ...item, clips: [...item.clips, clip] } : item,
+        ),
         selectedClipId: clip.id,
       };
     });
+    return clipId;
   },
 
-  addTextClip: (start) => {
-    get().commit();
-    set((s) => {
-      const track = s.tracks.find((t) => t.kind === 'video');
-      if (!track) return s;
-      const clip: Clip = {
-        id: uid('clip_'),
+  addTextClip: (start, text = 'Text', duration = DEFAULT_TEXT_DURATION, caption = false, shouldCommit = true) => {
+    if (shouldCommit) get().commit();
+    const clipId = uid('clip_');
+    set((state) => {
+      const track = findTargetTrack(state.tracks, 'video', null);
+      if (!track) return state;
+      const style = caption ? DEFAULT_CAPTION_STYLE : DEFAULT_TEXT_STYLE;
+      const clip: TimelineClip = {
+        id: clipId,
         kind: 'text',
         assetId: null,
-        name: 'Text',
+        name: caption ? 'Caption' : 'Text',
         start: Math.max(0, start),
-        duration: DEFAULT_TEXT_DURATION,
+        duration: Math.max(0.2, duration),
         inPoint: 0,
         speed: 1,
-        opacity: 1,
         volume: 1,
-        transform: { ...DEFAULT_TRANSFORM },
-        text: { ...DEFAULT_TEXT_STYLE },
+        opacity: 1,
+        transform: {
+          ...DEFAULT_TRANSFORM,
+          y: caption ? 390 : 0,
+        },
+        text: { ...style, content: text },
       };
       return {
-        tracks: s.tracks.map((t) => (t.id === track.id ? { ...t, clips: [...t.clips, clip] } : t)),
+        tracks: state.tracks.map((item) =>
+          item.id === track.id ? { ...item, clips: [...item.clips, clip] } : item,
+        ),
         selectedClipId: clip.id,
       };
     });
+    return clipId;
+  },
+
+  addCaptionSegments: (segments) => {
+    if (segments.length === 0) return;
+    get().commit();
+    for (const segment of segments) {
+      get().addTextClip(segment.start, segment.text, segment.end - segment.start, true, false);
+    }
+  },
+
+  replaceTracks: (tracks) => {
+    get().commit();
+    set({ tracks: cloneTracks(tracks), selectedClipId: null, future: [] });
   },
 
   moveClip: (clipId, newStart, newTrackId) =>
-    set((s) => {
-      const found = findClip(s.tracks, clipId);
-      if (!found) return s;
-      const { clip, track } = found;
-      const targetTrack = newTrackId ? s.tracks.find((t) => t.id === newTrackId) : track;
-      if (!targetTrack || targetTrack.kind !== track.kind) return s;
-
-      const updated: Clip = { ...clip, start: Math.max(0, newStart) };
-      return {
-        tracks: s.tracks.map((t) => {
-          let clips = t.clips;
-          if (t.id === track.id) clips = clips.filter((c) => c.id !== clipId);
-          if (t.id === targetTrack.id) clips = [...clips, updated];
-          return clips === t.clips ? t : { ...t, clips };
-        }),
-      };
+    set((state) => {
+      const found = findClip(state.tracks, clipId);
+      if (!found) return state;
+      const targetTrack = newTrackId
+        ? state.tracks.find((track) => track.id === newTrackId && track.kind === found.track.kind)
+        : found.track;
+      if (!targetTrack) return state;
+      const updated = { ...found.clip, start: Math.max(0, newStart) };
+      return { tracks: moveClipToTrack(state.tracks, found.track.id, targetTrack.id, updated) };
     }),
 
   trimClip: (clipId, edge, newTime) =>
-    set((s) => {
-      const found = findClip(s.tracks, clipId);
-      if (!found) return s;
-      const { clip } = found;
-      const asset = clip.assetId ? mediaEngine.getAsset(clip.assetId) : null;
-      const assetDuration = asset?.duration ?? Infinity;
-      let updated: Clip;
-
+    set((state) => {
+      const found = findClip(state.tracks, clipId);
+      if (!found) return state;
+      const clip = found.clip;
+      const assetDuration = clip.assetId
+        ? mediaRuntime.getAsset(clip.assetId)?.duration ?? Number.POSITIVE_INFINITY
+        : Number.POSITIVE_INFINITY;
+      let updated: TimelineClip;
       if (edge === 'start') {
         const maxStart = clipEnd(clip) - 0.05;
-        const minStart = Math.max(0, clip.start - clip.inPoint / clip.speed);
-        const start = clamp(newTime, clip.kind === 'image' || clip.kind === 'text' ? 0 : minStart, maxStart);
+        const minStart = clip.kind === 'image' || clip.kind === 'text'
+          ? 0
+          : Math.max(0, clip.start - clip.inPoint / clip.speed);
+        const start = clamp(newTime, minStart, maxStart);
         const delta = start - clip.start;
         updated = {
           ...clip,
@@ -218,34 +227,32 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
           inPoint: clip.kind === 'image' || clip.kind === 'text' ? 0 : clip.inPoint + delta * clip.speed,
         };
       } else {
-        const maxDur = maxClipDuration(clip, assetDuration);
-        const duration = clamp(newTime - clip.start, 0.05, maxDur);
+        const duration = clamp(newTime - clip.start, 0.05, maxClipDuration(clip, assetDuration));
         updated = { ...clip, duration };
       }
-      return { tracks: replaceClip(s.tracks, updated) };
+      return { tracks: replaceClip(state.tracks, updated) };
     }),
 
   splitClipAt: (clipId, time) => {
     const found = findClip(get().tracks, clipId);
-    if (!found) return;
-    const { clip, track } = found;
-    if (time <= clip.start + 0.05 || time >= clipEnd(clip) - 0.05) return;
-
+    if (!found || time <= found.clip.start + 0.05 || time >= clipEnd(found.clip) - 0.05) return;
     get().commit();
-    set((s) => {
-      const left: Clip = { ...clip, duration: time - clip.start };
-      const right: Clip = {
-        ...clip,
+    set((state) => {
+      const left = { ...found.clip, duration: time - found.clip.start };
+      const right: TimelineClip = {
+        ...found.clip,
         id: uid('clip_'),
         start: time,
-        duration: clipEnd(clip) - time,
-        inPoint: clip.kind === 'image' || clip.kind === 'text' ? clip.inPoint : sourceTimeAt(clip, time),
+        duration: clipEnd(found.clip) - time,
+        inPoint: found.clip.kind === 'image' || found.clip.kind === 'text'
+          ? found.clip.inPoint
+          : sourceTimeAt(found.clip, time),
       };
       return {
-        tracks: s.tracks.map((t) =>
-          t.id === track.id
-            ? { ...t, clips: t.clips.flatMap((c) => (c.id === clipId ? [left, right] : [c])) }
-            : t,
+        tracks: state.tracks.map((track) =>
+          track.id === found.track.id
+            ? { ...track, clips: track.clips.flatMap((clip) => (clip.id === clipId ? [left, right] : [clip])) }
+            : track,
         ),
         selectedClipId: right.id,
       };
@@ -254,44 +261,72 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
 
   deleteClip: (clipId) => {
     get().commit();
-    set((s) => ({
-      tracks: s.tracks.map((t) => ({ ...t, clips: t.clips.filter((c) => c.id !== clipId) })),
-      selectedClipId: s.selectedClipId === clipId ? null : s.selectedClipId,
+    set((state) => ({
+      tracks: state.tracks.map((track) => ({
+        ...track,
+        clips: track.clips.filter((clip) => clip.id !== clipId),
+      })),
+      selectedClipId: state.selectedClipId === clipId ? null : state.selectedClipId,
     }));
   },
 
   updateClip: (clipId, patch) =>
-    set((s) => {
-      const found = findClip(s.tracks, clipId);
-      if (!found) return s;
-      return { tracks: replaceClip(s.tracks, { ...found.clip, ...patch }) };
+    set((state) => {
+      const found = findClip(state.tracks, clipId);
+      if (!found) return state;
+      return { tracks: replaceClip(state.tracks, { ...found.clip, ...patch }) };
     }),
 
   selectClip: (clipId) => set({ selectedClipId: clipId }),
-
   getClip: (clipId) => findClip(get().tracks, clipId),
-
-  totalDuration: () => {
-    let max = 0;
-    for (const track of get().tracks) {
-      for (const clip of track.clips) max = Math.max(max, clipEnd(clip));
-    }
-    return max;
-  },
+  totalDuration: () => totalDuration(get().tracks),
 }));
 
-function findClip(tracks: Track[], clipId: string): { clip: Clip; track: Track } | null {
+export function makeDefaultTracks(): Track[] {
+  return [
+    { id: uid('track_'), kind: 'video', name: 'V2', muted: false, hidden: false, clips: [] },
+    { id: uid('track_'), kind: 'video', name: 'V1', muted: false, hidden: false, clips: [] },
+    { id: uid('track_'), kind: 'audio', name: 'A1', muted: false, hidden: false, clips: [] },
+  ];
+}
+
+export function totalDuration(tracks: Track[]): number {
+  return tracks.reduce(
+    (max, track) => Math.max(max, ...track.clips.map((clip) => clipEnd(clip)), 0),
+    0,
+  );
+}
+
+function cloneTracks(tracks: Track[]): Track[] {
+  return structuredClone(tracks);
+}
+
+function findTargetTrack(tracks: Track[], kind: TrackKind, trackId: string | null): Track | null {
+  const explicit = trackId ? tracks.find((track) => track.id === trackId && track.kind === kind) : null;
+  return explicit ?? tracks.find((track) => track.kind === kind) ?? null;
+}
+
+function findClip(tracks: Track[], clipId: string): { clip: TimelineClip; track: Track } | null {
   for (const track of tracks) {
-    const clip = track.clips.find((c) => c.id === clipId);
+    const clip = track.clips.find((item) => item.id === clipId);
     if (clip) return { clip, track };
   }
   return null;
 }
 
-function replaceClip(tracks: Track[], updated: Clip): Track[] {
-  return tracks.map((t) =>
-    t.clips.some((c) => c.id === updated.id)
-      ? { ...t, clips: t.clips.map((c) => (c.id === updated.id ? updated : c)) }
-      : t,
+function replaceClip(tracks: Track[], updated: TimelineClip): Track[] {
+  return tracks.map((track) =>
+    track.clips.some((clip) => clip.id === updated.id)
+      ? { ...track, clips: track.clips.map((clip) => (clip.id === updated.id ? updated : clip)) }
+      : track,
   );
+}
+
+function moveClipToTrack(tracks: Track[], sourceTrackId: string, targetTrackId: string, updated: TimelineClip): Track[] {
+  return tracks.map((track) => {
+    let clips = track.clips;
+    if (track.id === sourceTrackId) clips = clips.filter((clip) => clip.id !== updated.id);
+    if (track.id === targetTrackId) clips = [...clips, updated];
+    return clips === track.clips ? track : { ...track, clips };
+  });
 }

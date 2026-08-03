@@ -6,7 +6,7 @@ All media processing happens locally in the browser via **WebCodecs** (hardware-
 
 ## Features
 
-- **Multi-track timeline** — video, image, text, and audio tracks with drag to move, edge-trim, split at playhead, snapping, zoom (Ctrl+scroll), undo/redo
+- **Multi-track timeline** — video, image, text, and audio tracks with drag to move, edge-trim, split at playhead, snapping, timeline zoom, undo/redo
 - **Real-time canvas preview** — hardware-decoded frames composited with opacity, scale, position, and rotation, plus synchronized Web Audio playback
 - **Media import** — drop in MP4/WebM/MOV/MP3/WAV/images; thumbnails and metadata extracted locally
 - **AI generation (BYOK)** — generate images and video via [fal.ai](https://fal.ai) with your own API key; results land in the media bin with prompt + model provenance tracked per asset (Palmier-style)
@@ -41,7 +41,7 @@ Requires a Chromium-based browser (Chrome/Edge 94+) for full WebCodecs support. 
 | Delete | Delete selected clip |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Home | Jump to start |
-| Ctrl+scroll (timeline) | Zoom |
+| Ctrl+scroll (timeline) | Timeline zoom |
 
 ## Current limitations
 

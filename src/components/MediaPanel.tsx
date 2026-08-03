@@ -1,96 +1,94 @@
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import { useMediaStore } from '../stores/mediaStore';
-import { useTimelineStore } from '../stores/timelineStore';
-import { usePlaybackStore } from '../stores/playbackStore';
-import { formatTime, formatBytes } from '../lib/util';
 import type { MediaAsset } from '../types';
+import { useMediaStore } from '../stores/mediaStore';
+import { usePlaybackStore } from '../stores/playbackStore';
+import { useTimelineStore } from '../stores/timelineStore';
+import { formatBytes, formatTime } from '../lib/util';
 
-export const ASSET_DRAG_TYPE = 'application/x-asset-id';
+export const ASSET_DRAG_TYPE = 'application/x-ai-video-editor-asset';
 
 export default function MediaPanel() {
-  const assets = useMediaStore((s) => s.assets);
-  const importing = useMediaStore((s) => s.importing);
-  const importFiles = useMediaStore((s) => s.importFiles);
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [dragover, setDragover] = useState(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  const assets = useMediaStore((state) => state.assets);
+  const importing = useMediaStore((state) => state.importing);
+  const importFiles = useMediaStore((state) => state.importFiles);
+  const removeAsset = useMediaStore((state) => state.removeAsset);
 
-  const onDrop = (e: DragEvent) => {
-    e.preventDefault();
-    setDragover(false);
-    const files = Array.from(e.dataTransfer.files);
-    if (files.length > 0) void importFiles(files);
+  const importFromList = (files: FileList | null) => {
+    if (files?.length) void importFiles([...files]);
   };
 
   return (
-    <div>
+    <div className="media-panel">
       <div
-        className={`dropzone ${dragover ? 'dragover' : ''}`}
-        onClick={() => fileInput.current?.click()}
-        onDragOver={(e) => { e.preventDefault(); setDragover(true); }}
-        onDragLeave={() => setDragover(false)}
-        onDrop={onDrop}
-      >
-        {importing ? 'Importing…' : 'Drop media here or click to import'}
-      </div>
-      <input
-        ref={fileInput}
-        type="file"
-        accept="video/*,audio/*,image/*"
-        multiple
-        hidden
-        onChange={(e) => {
-          const files = Array.from(e.target.files ?? []);
-          if (files.length > 0) void importFiles(files);
-          e.target.value = '';
+        className={`dropzone ${dragging ? 'dragover' : ''}`}
+        onClick={() => inputRef.current?.click()}
+        onDragOver={(event) => {
+          event.preventDefault();
+          setDragging(true);
         }}
-      />
+        onDragLeave={() => setDragging(false)}
+        onDrop={(event) => {
+          event.preventDefault();
+          setDragging(false);
+          importFromList(event.dataTransfer.files);
+        }}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept="video/*,audio/*,image/*"
+          hidden
+          onChange={(event) => importFromList(event.target.files)}
+        />
+        <strong>{importing ? 'Importing...' : 'Import media'}</strong>
+        <span>Drop video, audio, or image files</span>
+      </div>
+
       <div className="asset-grid">
         {assets.map((asset) => (
-          <AssetCard key={asset.id} asset={asset} />
+          <AssetCard key={asset.id} asset={asset} onRemove={() => removeAsset(asset.id)} />
         ))}
       </div>
+      {assets.length === 0 && <p className="empty-note">Imported clips will appear here.</p>}
     </div>
   );
 }
 
-function AssetCard({ asset }: { asset: MediaAsset }) {
-  const removeAsset = useMediaStore((s) => s.removeAsset);
-  const addClipFromAsset = useTimelineStore((s) => s.addClipFromAsset);
+function AssetCard({ asset, onRemove }: { asset: MediaAsset; onRemove: () => void }) {
+  const addClipFromAsset = useTimelineStore((state) => state.addClipFromAsset);
+  const currentTime = usePlaybackStore((state) => state.currentTime);
+
+  const onDragStart = (event: DragEvent<HTMLDivElement>) => {
+    event.dataTransfer.setData(ASSET_DRAG_TYPE, asset.id);
+    event.dataTransfer.effectAllowed = 'copy';
+  };
 
   return (
     <div
       className="asset-card"
       draggable
-      onDragStart={(e) => {
-        e.dataTransfer.setData(ASSET_DRAG_TYPE, asset.id);
-        e.dataTransfer.effectAllowed = 'copy';
-      }}
-      onDoubleClick={() => {
-        addClipFromAsset(asset, null, usePlaybackStore.getState().currentTime);
-      }}
-      title={`${asset.name}\nDrag to timeline, or double-click to add at playhead`}
+      onDragStart={onDragStart}
+      onDoubleClick={() => addClipFromAsset(asset, null, currentTime)}
+      title="Double-click to add at playhead, or drag to timeline"
     >
-      {asset.thumbnail ? (
-        <img className="asset-thumb" src={asset.thumbnail} alt={asset.name} draggable={false} />
+      {asset.thumbnailUrl ? (
+        <img className="asset-thumb" src={asset.thumbnailUrl} alt="" />
       ) : (
-        <div className="asset-thumb-placeholder">{asset.type === 'audio' ? '🎵' : '🎞'}</div>
+        <div className="asset-thumb placeholder">{asset.kind.toUpperCase()}</div>
       )}
-      {asset.ai && <span className="asset-ai-badge">AI</span>}
-      <button
-        className="asset-remove"
-        onClick={(e) => { e.stopPropagation(); removeAsset(asset.id); }}
-        title="Remove asset"
-      >
-        ✕
-      </button>
-      <div className="asset-meta">
+      <div className="asset-info">
         <div className="asset-name">{asset.name}</div>
         <div className="asset-sub">
-          <span>{asset.type === 'image' ? 'Image' : formatTime(asset.duration)}</span>
-          <span>{formatBytes(asset.file.size)}</span>
+          {asset.kind} · {asset.kind === 'image' ? formatBytes(asset.size) : formatTime(asset.duration)}
         </div>
       </div>
+      <button className="asset-remove" onClick={onRemove} aria-label={`Remove ${asset.name}`}>
+        x
+      </button>
     </div>
   );
 }
