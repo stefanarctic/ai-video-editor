@@ -11,7 +11,7 @@ export default function PreviewPanel() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const rangeRef = useRef<HTMLInputElement>(null);
   const isDragging = useRef(false);
-  const lastClockTime = useRef(0);
+  const lastTickRef = useRef<number | null>(null);
 
   const currentTime = usePlaybackStore((state) => state.currentTime);
   const playing = usePlaybackStore((state) => state.playing);
@@ -24,6 +24,9 @@ export default function PreviewPanel() {
 
   const activeVideo = findActiveVideoClip(tracks, currentTime);
   const activeVideoAsset = activeVideo?.assetId ? mediaRuntime.getAsset(activeVideo.assetId) : null;
+  const hasTimelineVideo = tracks.some((track) =>
+    track.kind === 'video' && track.clips.some((clip) => clip.kind === 'video' && clip.assetId),
+  );
 
   useEffect(() => {
     const video = videoRef.current;
@@ -31,8 +34,11 @@ export default function PreviewPanel() {
 
     if (!activeVideo || !activeVideoAsset) {
       video.pause();
-      video.removeAttribute('src');
-      video.load();
+      if (video.getAttribute('src')) {
+        video.removeAttribute('src');
+        video.removeAttribute('poster');
+        video.load();
+      }
       return;
     }
 
@@ -49,6 +55,11 @@ export default function PreviewPanel() {
     video.style.opacity = String(activeVideo.opacity);
     video.style.objectFit = 'contain';
     video.style.transform = 'none';
+  }, [activeVideo, activeVideoAsset]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !activeVideo || !activeVideoAsset) return;
 
     const targetTime = sourceTimeAt(activeVideo, currentTime);
     if (Number.isFinite(targetTime) && Math.abs(video.currentTime - targetTime) > 0.08) {
@@ -57,69 +68,84 @@ export default function PreviewPanel() {
   }, [activeVideo, activeVideoAsset, currentTime]);
 
   useEffect(() => {
+    if (!playing) {
+      lastTickRef.current = null;
+      return;
+    }
+
+    let raf = 0;
+    const tick = (now: number) => {
+      if (lastTickRef.current == null) {
+        lastTickRef.current = now;
+      } else {
+        const dt = (now - lastTickRef.current) / 1000;
+        lastTickRef.current = now;
+        const prev = usePlaybackStore.getState().currentTime;
+        const next = duration > 0 ? Math.min(duration, prev + dt) : prev + dt;
+        setClockTime(next);
+        if (rangeRef.current && !isDragging.current) {
+          rangeRef.current.value = String(next);
+        }
+        if (duration > 0 && next >= duration) {
+          setPlaying(false);
+          return;
+        }
+      }
+      raf = window.requestAnimationFrame(tick);
+    };
+
+    raf = window.requestAnimationFrame(tick);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      lastTickRef.current = null;
+    };
+  }, [duration, playing, setClockTime, setPlaying]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (playing && activeVideoAsset) {
+      void video.play().catch(() => undefined);
+    } else {
+      video.pause();
+    }
+  }, [activeVideoAsset, playing]);
+
+  useEffect(() => {
     const video = videoRef.current;
     const rangeSlider = rangeRef.current;
     if (!video || !rangeSlider) return;
 
-    let raf = 0;
-
     const setSliderBounds = () => {
       rangeSlider.min = '0';
-      rangeSlider.max = String(duration || video.duration || 0);
+      rangeSlider.max = String(duration || 0);
       rangeSlider.step = 'any';
-      rangeSlider.value = String(currentTime || 0);
+      if (!isDragging.current) {
+        rangeSlider.value = String(usePlaybackStore.getState().currentTime || 0);
+      }
       if (video.videoWidth > 0 && video.videoHeight > 0) {
         video.width = video.videoWidth;
         video.height = video.videoHeight;
       }
     };
 
-    const timelineTimeFromVideo = () => {
-      const clip = findActiveVideoClip(tracks, currentTime);
-      if (!clip) return video.currentTime;
-      return clip.start + Math.max(0, video.currentTime - clip.inPoint) / clip.speed;
-    };
-
-    const updateSliderFromVideo = () => {
-      if (!isDragging.current) {
-        const time = timelineTimeFromVideo();
-        rangeSlider.value = String(time);
-        if (Math.abs(lastClockTime.current - time) > 0.03) {
-          lastClockTime.current = time;
-          setClockTime(time);
-        }
-        if (duration > 0 && time >= duration) {
-          video.pause();
-          setPlaying(false);
-        }
-      }
-      raf = window.requestAnimationFrame(updateSliderFromVideo);
-    };
-
-    const syncVideoToTimeline = () => {
-      const clip = findActiveVideoClip(tracks, currentTime);
-      if (clip && video.paused) {
-        video.currentTime = sourceTimeAt(clip, currentTime);
-      }
+    const syncVideoToPlayhead = () => {
+      const time = usePlaybackStore.getState().currentTime;
+      const clip = findActiveVideoClip(useTimelineStore.getState().tracks, time);
+      if (clip) video.currentTime = sourceTimeAt(clip, time);
     };
 
     const onLoadedMetadata = () => {
-      syncVideoToTimeline();
+      syncVideoToPlayhead();
       setSliderBounds();
     };
 
     const onCanPlay = () => {
-      syncVideoToTimeline();
+      if (video.paused) syncVideoToPlayhead();
     };
 
     const onVideoClick = () => {
-      if (video.paused) {
-        void video.play();
-        setPlaying(true);
-      } else {
-        video.pause();
-        setPlaying(false);
-      }
+      setPlaying(!usePlaybackStore.getState().playing);
     };
 
     const onPointerDown = () => {
@@ -129,12 +155,9 @@ export default function PreviewPanel() {
     const onInput = () => {
       const time = parseFloat(rangeSlider.value);
       if (!Number.isNaN(time)) {
-        lastClockTime.current = time;
         seek(time);
-        const clip = findActiveVideoClip(tracks, time);
-        if (clip) {
-          video.currentTime = sourceTimeAt(clip, time);
-        }
+        const clip = findActiveVideoClip(useTimelineStore.getState().tracks, time);
+        if (clip) video.currentTime = sourceTimeAt(clip, time);
       }
     };
 
@@ -150,10 +173,8 @@ export default function PreviewPanel() {
     document.addEventListener('pointerup', onPointerUp);
 
     setSliderBounds();
-    raf = window.requestAnimationFrame(updateSliderFromVideo);
 
     return () => {
-      window.cancelAnimationFrame(raf);
       video.removeEventListener('loadedmetadata', onLoadedMetadata);
       video.removeEventListener('canplay', onCanPlay);
       video.removeEventListener('click', onVideoClick);
@@ -161,17 +182,12 @@ export default function PreviewPanel() {
       rangeSlider.removeEventListener('input', onInput);
       document.removeEventListener('pointerup', onPointerUp);
     };
-  }, [currentTime, duration, seek, setClockTime, setPlaying, tracks]);
+  }, [duration, seek, setPlaying]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (playing && activeVideoAsset) {
-      void video.play();
-    } else {
-      video.pause();
-    }
-  }, [activeVideoAsset, playing]);
+    if (playing || !rangeRef.current || isDragging.current) return;
+    rangeRef.current.value = String(currentTime);
+  }, [currentTime, playing]);
 
   return (
     <section className="preview-panel">
@@ -184,7 +200,9 @@ export default function PreviewPanel() {
             poster={activeVideoAsset?.thumbnailUrl ?? undefined}
             playsInline
           />
-          {!activeVideoAsset && <div className="preview-empty">Add a video clip to the timeline.</div>}
+          {!activeVideoAsset && !hasTimelineVideo && (
+            <div className="preview-empty">Add a video clip to the timeline.</div>
+          )}
         </div>
       </div>
       <div className="transport">
