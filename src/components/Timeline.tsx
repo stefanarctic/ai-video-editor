@@ -33,11 +33,13 @@ export default function Timeline() {
   const [pps, setPps] = useState(DEFAULT_PPS);
   const [dropTrackId, setDropTrackId] = useState<string | null>(null);
   const [scrubbing, setScrubbing] = useState(false);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const scrollRef = useRef<HTMLDivElement>(null);
   const ppsRef = useRef(DEFAULT_PPS);
   const dragRef = useRef<DragState | null>(null);
   const scrubbingRef = useRef(false);
   const innerWidth = HEADER_WIDTH + Math.max(60, duration + 20) * pps;
+  const playheadLeft = HEADER_WIDTH + currentTime * pps - scrollLeft;
   ppsRef.current = pps;
 
   useEffect(() => {
@@ -60,6 +62,7 @@ export default function Timeline() {
       setPps(nextPps);
       requestAnimationFrame(() => {
         element.scrollLeft = Math.max(0, HEADER_WIDTH + timeAtCursor * nextPps - cursorX);
+        setScrollLeft(element.scrollLeft);
       });
     };
 
@@ -180,50 +183,55 @@ export default function Timeline() {
         <button onClick={() => setPps((value) => clamp(value * 1.3, MIN_PPS, MAX_PPS))}>+</button>
       </div>
 
-      <div
-        ref={scrollRef}
-        className={`timeline-scroll${scrubbing ? ' scrubbing' : ''}`}
-        onPointerMove={onPointerMove}
-        onPointerUp={endPointerInteraction}
-        onPointerCancel={endPointerInteraction}
-        onPointerDown={(event) => {
-          if ((event.target as HTMLElement).classList.contains('track-lane')) {
-            beginScrub(event);
-          }
-        }}
-      >
-        <div className="timeline-inner" style={{ width: innerWidth }}>
-          <TimeRuler pps={pps} width={innerWidth} onScrubStart={beginScrub} />
-          {tracks.map((track) => (
-            <div key={track.id} className={`track-row ${track.kind}`}>
-              <TrackHeader track={track} />
-              <div
-                className={`track-lane ${dropTrackId === track.id ? 'drop-target' : ''}`}
-                data-track-id={track.id}
-                onDragOver={(event) => {
-                  if (event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
-                    event.preventDefault();
-                    setDropTrackId(track.id);
-                  }
-                }}
-                onDragLeave={() => setDropTrackId((id) => (id === track.id ? null : id))}
-                onDrop={(event) => onLaneDrop(event, track)}
-              >
-                {track.clips.map((clip) => (
-                  <ClipBlock
-                    key={clip.id}
-                    clip={clip}
-                    track={track}
-                    pps={pps}
-                    selected={clip.id === selectedClipId}
-                    onPointerDown={beginClipDrag}
-                  />
-                ))}
+      <div className="timeline-scroll-shell">
+        <div
+          ref={scrollRef}
+          className={`timeline-scroll${scrubbing ? ' scrubbing' : ''}`}
+          onScroll={(event) => setScrollLeft(event.currentTarget.scrollLeft)}
+          onPointerMove={onPointerMove}
+          onPointerUp={endPointerInteraction}
+          onPointerCancel={endPointerInteraction}
+          onPointerDown={(event) => {
+            if ((event.target as HTMLElement).classList.contains('track-lane')) {
+              beginScrub(event);
+            }
+          }}
+        >
+          <div className="timeline-inner" style={{ width: innerWidth }}>
+            <TimeRuler pps={pps} width={innerWidth} onScrubStart={beginScrub} />
+            {tracks.map((track) => (
+              <div key={track.id} className={`track-row ${track.kind}`}>
+                <TrackHeader track={track} />
+                <div
+                  className={`track-lane ${dropTrackId === track.id ? 'drop-target' : ''}`}
+                  data-track-id={track.id}
+                  onDragOver={(event) => {
+                    if (event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
+                      event.preventDefault();
+                      setDropTrackId(track.id);
+                    }
+                  }}
+                  onDragLeave={() => setDropTrackId((id) => (id === track.id ? null : id))}
+                  onDrop={(event) => onLaneDrop(event, track)}
+                >
+                  {track.clips.map((clip) => (
+                    <ClipBlock
+                      key={clip.id}
+                      clip={clip}
+                      track={track}
+                      pps={pps}
+                      selected={clip.id === selectedClipId}
+                      onPointerDown={beginClipDrag}
+                    />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))}
-          <div className="playhead" style={{ left: HEADER_WIDTH + currentTime * pps }} />
+            ))}
+          </div>
         </div>
+        {playheadLeft >= HEADER_WIDTH && (
+          <div className="playhead" style={{ left: playheadLeft }} />
+        )}
       </div>
     </section>
   );
@@ -243,6 +251,7 @@ function TimeRuler({ pps, width, onScrubStart }: { pps: number; width: number; o
         onScrubStart(event);
       }}
     >
+      <div className="ruler-gutter" />
       {marks.map((second) => (
         <div key={second} className="ruler-mark" style={{ left: HEADER_WIDTH + second * pps }}>
           {formatTime(second)}

@@ -535,13 +535,16 @@ input[type='color'] {
 
 .app {
   display: grid;
-  grid-template-rows: 44px 1fr 320px;
+  grid-template-rows: 44px minmax(0, 1fr) 320px;
   height: 100%;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .app-main {
   display: grid;
-  grid-template-columns: 300px 1fr 264px;
+  grid-template-columns: 300px minmax(0, 1fr) 264px;
+  min-width: 0;
   min-height: 0;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -824,7 +827,9 @@ input[type='color'] {
   display: flex;
   flex-direction: column;
   background: var(--bg-1);
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   user-select: none;
 }
 .timeline-toolbar {
@@ -833,13 +838,27 @@ input[type='color'] {
   gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border);
+  min-width: 0;
+  overflow: hidden;
 }
 .timeline-toolbar .spacer { flex: 1; }
-.timeline-scroll {
+.timeline-scroll-shell {
+  position: relative;
   flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.timeline-scroll {
+  height: 100%;
   overflow: auto;
   position: relative;
+  min-width: 0;
   min-height: 0;
+  scrollbar-width: none;
+}
+.timeline-scroll::-webkit-scrollbar {
+  display: none;
 }
 .timeline-inner {
   position: relative;
@@ -854,6 +873,15 @@ input[type='color'] {
   border-bottom: 1px solid var(--border);
   cursor: ew-resize;
   z-index: 6;
+}
+.ruler-gutter {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  width: var(--header-w);
+  height: 100%;
+  background: var(--bg-2);
+  border-right: 1px solid var(--border);
 }
 .ruler-tick {
   position: absolute;
