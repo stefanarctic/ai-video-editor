@@ -278,6 +278,11 @@ label { display: grid; gap: 6px; color: var(--text-dim); }
   min-height: 100%;
 }
 
+.timeline-scroll.scrubbing,
+.timeline-scroll.scrubbing * {
+  cursor: ew-resize !important;
+}
+
 .time-ruler {
   position: sticky;
   top: 0;
@@ -285,6 +290,7 @@ label { display: grid; gap: 6px; color: var(--text-dim); }
   height: 32px;
   background: var(--bg-2);
   border-bottom: 1px solid var(--border);
+  cursor: ew-resize;
 }
 
 .ruler-mark {

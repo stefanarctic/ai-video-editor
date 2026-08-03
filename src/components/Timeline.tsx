@@ -32,9 +32,11 @@ export default function Timeline() {
   const currentTime = usePlaybackStore((state) => state.currentTime);
   const [pps, setPps] = useState(DEFAULT_PPS);
   const [dropTrackId, setDropTrackId] = useState<string | null>(null);
+  const [scrubbing, setScrubbing] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const ppsRef = useRef(DEFAULT_PPS);
   const dragRef = useRef<DragState | null>(null);
+  const scrubbingRef = useRef(false);
   const innerWidth = HEADER_WIDTH + Math.max(60, duration + 20) * pps;
   ppsRef.current = pps;
 
@@ -108,7 +110,20 @@ export default function Timeline() {
     (event.target as HTMLElement).setPointerCapture(event.pointerId);
   };
 
+  const beginScrub = (event: ReactPointerEvent) => {
+    scrubbingRef.current = true;
+    setScrubbing(true);
+    useTimelineStore.getState().selectClip(null);
+    usePlaybackStore.getState().seek(timeFromClientX(event.clientX));
+    scrollRef.current?.setPointerCapture(event.pointerId);
+  };
+
   const onPointerMove = (event: ReactPointerEvent) => {
+    if (scrubbingRef.current && !dragRef.current) {
+      usePlaybackStore.getState().seek(timeFromClientX(event.clientX));
+      return;
+    }
+
     const drag = dragRef.current;
     if (!drag) return;
     const timeline = useTimelineStore.getState();
@@ -135,6 +150,12 @@ export default function Timeline() {
     timeline.moveClip(drag.clipId, snapTime(drag.originalStart + delta, drag.clipId), targetTrackId);
   };
 
+  const endPointerInteraction = () => {
+    dragRef.current = null;
+    scrubbingRef.current = false;
+    setScrubbing(false);
+  };
+
   const onLaneDrop = (event: DragEvent<HTMLDivElement>, track: Track) => {
     event.preventDefault();
     setDropTrackId(null);
@@ -144,7 +165,6 @@ export default function Timeline() {
   };
 
   const timeline = useTimelineStore.getState();
-  const playback = usePlaybackStore.getState();
 
   return (
     <section className="timeline-panel">
@@ -162,20 +182,18 @@ export default function Timeline() {
 
       <div
         ref={scrollRef}
-        className="timeline-scroll"
+        className={`timeline-scroll${scrubbing ? ' scrubbing' : ''}`}
         onPointerMove={onPointerMove}
-        onPointerUp={() => {
-          dragRef.current = null;
-        }}
+        onPointerUp={endPointerInteraction}
+        onPointerCancel={endPointerInteraction}
         onPointerDown={(event) => {
           if ((event.target as HTMLElement).classList.contains('track-lane')) {
-            timeline.selectClip(null);
-            playback.seek(timeFromClientX(event.clientX));
+            beginScrub(event);
           }
         }}
       >
         <div className="timeline-inner" style={{ width: innerWidth }}>
-          <TimeRuler pps={pps} width={innerWidth} onSeek={(time) => playback.seek(time)} />
+          <TimeRuler pps={pps} width={innerWidth} onScrubStart={beginScrub} />
           {tracks.map((track) => (
             <div key={track.id} className={`track-row ${track.kind}`}>
               <TrackHeader track={track} />
@@ -211,7 +229,7 @@ export default function Timeline() {
   );
 }
 
-function TimeRuler({ pps, width, onSeek }: { pps: number; width: number; onSeek: (time: number) => void }) {
+function TimeRuler({ pps, width, onScrubStart }: { pps: number; width: number; onScrubStart: (event: ReactPointerEvent) => void }) {
   const marks: number[] = [];
   const seconds = Math.ceil((width - HEADER_WIDTH) / pps);
   const step = pps < 30 ? 5 : pps < 90 ? 2 : 1;
@@ -221,8 +239,8 @@ function TimeRuler({ pps, width, onSeek }: { pps: number; width: number; onSeek:
     <div
       className="time-ruler"
       onPointerDown={(event) => {
-        const rect = event.currentTarget.getBoundingClientRect();
-        onSeek(Math.max(0, (event.clientX - rect.left - HEADER_WIDTH) / pps));
+        event.stopPropagation();
+        onScrubStart(event);
       }}
     >
       {marks.map((second) => (
