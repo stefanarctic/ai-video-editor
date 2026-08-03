@@ -142,28 +142,12 @@ export default function PreviewPanel() {
       isDragging.current = false;
     };
 
-    const onKeyDown = (event: KeyboardEvent) => {
-      const target = event.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
-      if (event.code === 'Space') {
-        event.preventDefault();
-        if (video.paused) {
-          void video.play();
-          setPlaying(true);
-        } else {
-          video.pause();
-          setPlaying(false);
-        }
-      }
-    };
-
     video.addEventListener('loadedmetadata', onLoadedMetadata);
     video.addEventListener('canplay', onCanPlay);
     video.addEventListener('click', onVideoClick);
     rangeSlider.addEventListener('pointerdown', onPointerDown);
     rangeSlider.addEventListener('input', onInput);
     document.addEventListener('pointerup', onPointerUp);
-    document.addEventListener('keydown', onKeyDown);
 
     setSliderBounds();
     raf = window.requestAnimationFrame(updateSliderFromVideo);
@@ -176,7 +160,6 @@ export default function PreviewPanel() {
       rangeSlider.removeEventListener('pointerdown', onPointerDown);
       rangeSlider.removeEventListener('input', onInput);
       document.removeEventListener('pointerup', onPointerUp);
-      document.removeEventListener('keydown', onKeyDown);
     };
   }, [currentTime, duration, seek, setClockTime, setPlaying, tracks]);
 
