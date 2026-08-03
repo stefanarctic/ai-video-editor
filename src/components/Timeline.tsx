@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { useTimelineStore } from '../stores/timelineStore';
-import { usePlaybackStore } from '../stores/playbackStore';
-import { useMediaStore } from '../stores/mediaStore';
-import { clamp, formatTime } from '../lib/util';
-import type { Clip, Track } from '../types';
+import type { TimelineClip, Track } from '../types';
 import { clipEnd } from '../types';
 import { ASSET_DRAG_TYPE } from './MediaPanel';
+import { useMediaStore } from '../stores/mediaStore';
+import { usePlaybackStore } from '../stores/playbackStore';
+import { useTimelineStore } from '../stores/timelineStore';
+import { clamp, formatTime } from '../lib/util';
 
-const HEADER_W = 132;
-const MIN_PPS = 8;
-const MAX_PPS = 500;
+const HEADER_WIDTH = 132;
+const MIN_PPS = 12;
+const MAX_PPS = 180;
+const DEFAULT_PPS = 16;
 const SNAP_PX = 8;
 
 type DragMode = 'move' | 'trim-start' | 'trim-end';
@@ -19,339 +20,260 @@ interface DragState {
   mode: DragMode;
   clipId: string;
   startX: number;
-  origStart: number;
-  origEnd: number;
+  originalStart: number;
+  originalEnd: number;
   trackKind: Track['kind'];
 }
 
 export default function Timeline() {
-  const tracks = useTimelineStore((s) => s.tracks);
-  const selectedClipId = useTimelineStore((s) => s.selectedClipId);
-  const currentTime = usePlaybackStore((s) => s.currentTime);
-  const [pps, setPps] = useState(60);
+  const tracks = useTimelineStore((state) => state.tracks);
+  const selectedClipId = useTimelineStore((state) => state.selectedClipId);
+  const duration = useTimelineStore((state) => state.totalDuration());
+  const currentTime = usePlaybackStore((state) => state.currentTime);
+  const [pps, setPps] = useState(DEFAULT_PPS);
+  const [dropTrackId, setDropTrackId] = useState<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
-  const drag = useRef<DragState | null>(null);
+  const ppsRef = useRef(DEFAULT_PPS);
+  const dragRef = useRef<DragState | null>(null);
+  const innerWidth = HEADER_WIDTH + Math.max(60, duration + 20) * pps;
+  ppsRef.current = pps;
 
-  const duration = useTimelineStore((s) => {
-    let max = 0;
-    for (const t of s.tracks) for (const c of t.clips) max = Math.max(max, c.start + c.duration);
-    return max;
-  });
-
-  const innerWidth = HEADER_W + Math.max(duration + 30, 60) * pps;
-
-  // Ctrl+wheel zoom (native listener so preventDefault works)
   useEffect(() => {
-    const el = scrollRef.current;
-    if (!el) return;
-    const onWheel = (e: WheelEvent) => {
-      if (!e.ctrlKey) return;
-      e.preventDefault();
-      setPps((p) => clamp(p * (e.deltaY < 0 ? 1.15 : 1 / 1.15), MIN_PPS, MAX_PPS));
+    const element = scrollRef.current;
+    if (!element) return;
+
+    const onWheel = (event: WheelEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const rect = element.getBoundingClientRect();
+      const cursorX = event.clientX - rect.left;
+      const currentPps = ppsRef.current;
+      const timeAtCursor = Math.max(0, (cursorX + element.scrollLeft - HEADER_WIDTH) / currentPps);
+      const nextPps = clamp(currentPps * (event.deltaY < 0 ? 1.12 : 1 / 1.12), MIN_PPS, MAX_PPS);
+
+      ppsRef.current = nextPps;
+      setPps(nextPps);
+      requestAnimationFrame(() => {
+        element.scrollLeft = Math.max(0, HEADER_WIDTH + timeAtCursor * nextPps - cursorX);
+      });
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+
+    element.addEventListener('wheel', onWheel, { passive: false });
+    return () => element.removeEventListener('wheel', onWheel);
   }, []);
 
   const timeFromClientX = (clientX: number): number => {
-    const el = scrollRef.current;
-    if (!el) return 0;
-    const rect = el.getBoundingClientRect();
-    return Math.max(0, (clientX - rect.left + el.scrollLeft - HEADER_W) / pps);
+    const element = scrollRef.current;
+    if (!element) return 0;
+    const rect = element.getBoundingClientRect();
+    return Math.max(0, (clientX - rect.left + element.scrollLeft - HEADER_WIDTH) / pps);
   };
 
-  const snapTime = (t: number, excludeClipId: string | null): number => {
+  const snapTime = (time: number, excludeClipId: string | null): number => {
     const threshold = SNAP_PX / pps;
-    const candidates: number[] = [0, usePlaybackStore.getState().currentTime];
+    const candidates = [0, usePlaybackStore.getState().currentTime];
     for (const track of useTimelineStore.getState().tracks) {
-      for (const c of track.clips) {
-        if (c.id === excludeClipId) continue;
-        candidates.push(c.start, clipEnd(c));
+      for (const clip of track.clips) {
+        if (clip.id !== excludeClipId) candidates.push(clip.start, clipEnd(clip));
       }
     }
-    let best = t;
-    let bestDist = threshold;
-    for (const cand of candidates) {
-      const d = Math.abs(cand - t);
-      if (d < bestDist) { best = cand; bestDist = d; }
+    let best = time;
+    let bestDistance = threshold;
+    for (const candidate of candidates) {
+      const distance = Math.abs(candidate - time);
+      if (distance < bestDistance) {
+        best = candidate;
+        bestDistance = distance;
+      }
     }
     return best;
   };
 
-  // ---- Clip dragging (move / trim) ----
-
-  const onClipPointerDown = (
-    e: ReactPointerEvent,
-    clip: Clip,
-    track: Track,
-    mode: DragMode,
-  ) => {
-    e.stopPropagation();
-    const tl = useTimelineStore.getState();
-    tl.selectClip(clip.id);
-    tl.commit();
-    drag.current = {
+  const beginClipDrag = (event: ReactPointerEvent, clip: TimelineClip, track: Track, mode: DragMode) => {
+    event.stopPropagation();
+    const timeline = useTimelineStore.getState();
+    timeline.selectClip(clip.id);
+    timeline.commit();
+    dragRef.current = {
       mode,
       clipId: clip.id,
-      startX: e.clientX,
-      origStart: clip.start,
-      origEnd: clipEnd(clip),
+      startX: event.clientX,
+      originalStart: clip.start,
+      originalEnd: clipEnd(clip),
       trackKind: track.kind,
     };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    (event.target as HTMLElement).setPointerCapture(event.pointerId);
   };
 
-  const onPointerMove = (e: ReactPointerEvent) => {
-    const d = drag.current;
-    if (!d) return;
-    const tl = useTimelineStore.getState();
-    const dt = (e.clientX - d.startX) / pps;
-
-    if (d.mode === 'move') {
-      const newStart = snapTime(Math.max(0, d.origStart + dt), d.clipId);
-      // Detect the lane under the pointer for cross-track moves
-      let targetTrackId: string | undefined;
-      const lanes = scrollRef.current?.querySelectorAll<HTMLElement>('[data-track-id]') ?? [];
-      for (const lane of lanes) {
-        const rect = lane.getBoundingClientRect();
-        if (e.clientY >= rect.top && e.clientY <= rect.bottom) {
-          const track = tl.tracks.find((t) => t.id === lane.dataset.trackId);
-          if (track && track.kind === d.trackKind) targetTrackId = track.id;
-          break;
-        }
-      }
-      tl.moveClip(d.clipId, newStart, targetTrackId);
-    } else if (d.mode === 'trim-start') {
-      tl.trimClip(d.clipId, 'start', snapTime(d.origStart + dt, d.clipId));
-    } else {
-      tl.trimClip(d.clipId, 'end', snapTime(d.origEnd + dt, d.clipId));
+  const onPointerMove = (event: ReactPointerEvent) => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const timeline = useTimelineStore.getState();
+    const delta = (event.clientX - drag.startX) / pps;
+    if (drag.mode === 'trim-start') {
+      timeline.trimClip(drag.clipId, 'start', snapTime(drag.originalStart + delta, drag.clipId));
+      return;
     }
+    if (drag.mode === 'trim-end') {
+      timeline.trimClip(drag.clipId, 'end', snapTime(drag.originalEnd + delta, drag.clipId));
+      return;
+    }
+
+    let targetTrackId: string | undefined;
+    const lanes = scrollRef.current?.querySelectorAll<HTMLElement>('[data-track-id]') ?? [];
+    for (const lane of lanes) {
+      const rect = lane.getBoundingClientRect();
+      if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
+        const track = timeline.tracks.find((item) => item.id === lane.dataset.trackId);
+        if (track?.kind === drag.trackKind) targetTrackId = track.id;
+        break;
+      }
+    }
+    timeline.moveClip(drag.clipId, snapTime(drag.originalStart + delta, drag.clipId), targetTrackId);
   };
 
-  const onPointerUp = () => {
-    drag.current = null;
-  };
-
-  // ---- Ruler seeking ----
-
-  const seeking = useRef(false);
-  const onRulerPointerDown = (e: ReactPointerEvent) => {
-    seeking.current = true;
-    usePlaybackStore.getState().setPlaying(false);
-    usePlaybackStore.getState().setCurrentTime(timeFromClientX(e.clientX));
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-  const onRulerPointerMove = (e: ReactPointerEvent) => {
-    if (seeking.current) usePlaybackStore.getState().setCurrentTime(timeFromClientX(e.clientX));
-  };
-  const onRulerPointerUp = () => {
-    seeking.current = false;
-  };
-
-  // ---- Drop from media panel ----
-
-  const [dropTrackId, setDropTrackId] = useState<string | null>(null);
-  const onLaneDrop = (e: DragEvent, track: Track) => {
-    e.preventDefault();
+  const onLaneDrop = (event: DragEvent<HTMLDivElement>, track: Track) => {
+    event.preventDefault();
     setDropTrackId(null);
-    const assetId = e.dataTransfer.getData(ASSET_DRAG_TYPE);
-    const asset = useMediaStore.getState().assets.find((a) => a.id === assetId);
-    if (!asset) return;
-    useTimelineStore.getState().addClipFromAsset(asset, track.id, timeFromClientX(e.clientX));
+    const assetId = event.dataTransfer.getData(ASSET_DRAG_TYPE);
+    const asset = useMediaStore.getState().assets.find((item) => item.id === assetId);
+    if (asset) useTimelineStore.getState().addClipFromAsset(asset, track.id, timeFromClientX(event.clientX));
   };
 
-  const tl = useTimelineStore.getState();
-  const pb = usePlaybackStore.getState();
+  const timeline = useTimelineStore.getState();
+  const playback = usePlaybackStore.getState();
 
   return (
     <section className="timeline-panel">
       <div className="timeline-toolbar">
-        <button onClick={() => tl.addTrack('video')}>+ Video track</button>
-        <button onClick={() => tl.addTrack('audio')}>+ Audio track</button>
-        <button onClick={() => tl.addTextClip(pb.currentTime)}>+ Text</button>
-        <button
-          onClick={() => selectedClipId && tl.splitClipAt(selectedClipId, pb.currentTime)}
-          disabled={!selectedClipId}
-          title="Split selected clip at playhead (S)"
-        >
-          ✂ Split
-        </button>
-        <button
-          onClick={() => selectedClipId && tl.deleteClip(selectedClipId)}
-          disabled={!selectedClipId}
-          title="Delete selected clip (Del)"
-        >
-          🗑 Delete
-        </button>
-        <div className="spacer" />
-        <span style={{ color: 'var(--text-faint)', fontSize: 11 }}>
-          {formatTime(duration)} · Ctrl+scroll to zoom
-        </span>
-        <button className="icon-btn" onClick={() => setPps((p) => clamp(p / 1.4, MIN_PPS, MAX_PPS))}>−</button>
-        <button className="icon-btn" onClick={() => setPps((p) => clamp(p * 1.4, MIN_PPS, MAX_PPS))}>+</button>
+        <button onClick={() => timeline.addTrack('video')}>+ Video track</button>
+        <button onClick={() => timeline.addTrack('audio')}>+ Audio track</button>
+        <button onClick={() => timeline.addTextClip(currentTime)}>+ Text</button>
+        <button disabled={!selectedClipId} onClick={() => selectedClipId && timeline.splitClipAt(selectedClipId, currentTime)}>Split</button>
+        <button disabled={!selectedClipId} onClick={() => selectedClipId && timeline.deleteClip(selectedClipId)}>Delete</button>
+        <span className="toolbar-spacer" />
+        <span className="muted">{formatTime(duration)} · Ctrl+scroll zoom</span>
+        <button onClick={() => setPps((value) => clamp(value / 1.3, MIN_PPS, MAX_PPS))}>-</button>
+        <button onClick={() => setPps((value) => clamp(value * 1.3, MIN_PPS, MAX_PPS))}>+</button>
       </div>
 
       <div
-        className="timeline-scroll"
         ref={scrollRef}
+        className="timeline-scroll"
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerDown={(e) => {
-          // Click on empty lane area: deselect and seek
-          if ((e.target as HTMLElement).classList.contains('track-lane')) {
-            tl.selectClip(null);
-            pb.setCurrentTime(timeFromClientX(e.clientX));
+        onPointerUp={() => {
+          dragRef.current = null;
+        }}
+        onPointerDown={(event) => {
+          if ((event.target as HTMLElement).classList.contains('track-lane')) {
+            timeline.selectClip(null);
+            playback.seek(timeFromClientX(event.clientX));
           }
         }}
       >
         <div className="timeline-inner" style={{ width: innerWidth }}>
-          <TimeRuler
-            pps={pps}
-            width={innerWidth}
-            onPointerDown={onRulerPointerDown}
-            onPointerMove={onRulerPointerMove}
-            onPointerUp={onRulerPointerUp}
-          />
-
+          <TimeRuler pps={pps} width={innerWidth} onSeek={(time) => playback.seek(time)} />
           {tracks.map((track) => (
             <div key={track.id} className={`track-row ${track.kind}`}>
               <TrackHeader track={track} />
               <div
                 className={`track-lane ${dropTrackId === track.id ? 'drop-target' : ''}`}
                 data-track-id={track.id}
-                onDragOver={(e) => {
-                  if (e.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
-                    e.preventDefault();
+                onDragOver={(event) => {
+                  if (event.dataTransfer.types.includes(ASSET_DRAG_TYPE)) {
+                    event.preventDefault();
                     setDropTrackId(track.id);
                   }
                 }}
                 onDragLeave={() => setDropTrackId((id) => (id === track.id ? null : id))}
-                onDrop={(e) => onLaneDrop(e, track)}
+                onDrop={(event) => onLaneDrop(event, track)}
               >
                 {track.clips.map((clip) => (
-                  <ClipView
+                  <ClipBlock
                     key={clip.id}
                     clip={clip}
                     track={track}
                     pps={pps}
                     selected={clip.id === selectedClipId}
-                    onPointerDown={onClipPointerDown}
+                    onPointerDown={beginClipDrag}
                   />
                 ))}
               </div>
             </div>
           ))}
-
-          <div className="playhead" style={{ left: HEADER_W + currentTime * pps }} />
+          <div className="playhead" style={{ left: HEADER_WIDTH + currentTime * pps }} />
         </div>
       </div>
     </section>
   );
 }
 
+function TimeRuler({ pps, width, onSeek }: { pps: number; width: number; onSeek: (time: number) => void }) {
+  const marks: number[] = [];
+  const seconds = Math.ceil((width - HEADER_WIDTH) / pps);
+  const step = pps < 30 ? 5 : pps < 90 ? 2 : 1;
+  for (let second = 0; second <= seconds; second += step) marks.push(second);
+
+  return (
+    <div
+      className="time-ruler"
+      onPointerDown={(event) => {
+        const rect = event.currentTarget.getBoundingClientRect();
+        onSeek(Math.max(0, (event.clientX - rect.left - HEADER_WIDTH) / pps));
+      }}
+    >
+      {marks.map((second) => (
+        <div key={second} className="ruler-mark" style={{ left: HEADER_WIDTH + second * pps }}>
+          {formatTime(second)}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function TrackHeader({ track }: { track: Track }) {
-  const toggleMuted = useTimelineStore((s) => s.toggleTrackMuted);
-  const toggleHidden = useTimelineStore((s) => s.toggleTrackHidden);
-  const removeTrack = useTimelineStore((s) => s.removeTrack);
+  const toggleTrackMuted = useTimelineStore((state) => state.toggleTrackMuted);
+  const toggleTrackHidden = useTimelineStore((state) => state.toggleTrackHidden);
+  const removeTrack = useTimelineStore((state) => state.removeTrack);
 
   return (
     <div className="track-header">
-      <span className="track-name">{track.name}</span>
-      <div className="track-controls">
-        {track.kind === 'video' && (
-          <button
-            className={track.hidden ? 'on' : ''}
-            onClick={() => toggleHidden(track.id)}
-            title="Hide track in preview"
-          >
-            👁
-          </button>
-        )}
-        <button
-          className={track.muted ? 'on' : ''}
-          onClick={() => toggleMuted(track.id)}
-          title="Mute track audio"
-        >
-          M
-        </button>
-        <button onClick={() => removeTrack(track.id)} title="Delete track">✕</button>
+      <strong>{track.name}</strong>
+      <div>
+        <button onClick={() => toggleTrackMuted(track.id)}>{track.muted ? 'Unmute' : 'Mute'}</button>
+        {track.kind === 'video' && <button onClick={() => toggleTrackHidden(track.id)}>{track.hidden ? 'Show' : 'Hide'}</button>}
+        <button onClick={() => removeTrack(track.id)}>x</button>
       </div>
     </div>
   );
 }
 
-interface ClipViewProps {
-  clip: Clip;
+function ClipBlock({
+  clip,
+  track,
+  pps,
+  selected,
+  onPointerDown,
+}: {
+  clip: TimelineClip;
   track: Track;
   pps: number;
   selected: boolean;
-  onPointerDown: (e: ReactPointerEvent, clip: Clip, track: Track, mode: DragMode) => void;
-}
-
-function ClipView({ clip, track, pps, selected, onPointerDown }: ClipViewProps) {
+  onPointerDown: (event: ReactPointerEvent, clip: TimelineClip, track: Track, mode: DragMode) => void;
+}) {
   return (
     <div
-      className={`clip kind-${clip.kind} ${selected ? 'selected' : ''}`}
-      style={{ left: clip.start * pps, width: Math.max(4, clip.duration * pps) }}
-      onPointerDown={(e) => onPointerDown(e, clip, track, 'move')}
+      className={`clip-block ${clip.kind} ${selected ? 'selected' : ''}`}
+      style={{ left: clip.start * pps, width: Math.max(12, clip.duration * pps) }}
+      onPointerDown={(event) => onPointerDown(event, clip, track, 'move')}
     >
-      <div
-        className="clip-handle left"
-        onPointerDown={(e) => onPointerDown(e, clip, track, 'trim-start')}
-      />
-      <span className="clip-label">
-        {clip.kind === 'text' && clip.text ? clip.text.content : clip.name}
-      </span>
-      <div
-        className="clip-handle right"
-        onPointerDown={(e) => onPointerDown(e, clip, track, 'trim-end')}
-      />
-    </div>
-  );
-}
-
-interface TimeRulerProps {
-  pps: number;
-  width: number;
-  onPointerDown: (e: ReactPointerEvent) => void;
-  onPointerMove: (e: ReactPointerEvent) => void;
-  onPointerUp: (e: ReactPointerEvent) => void;
-}
-
-function TimeRuler({ pps, width, onPointerDown, onPointerMove, onPointerUp }: TimeRulerProps) {
-  const steps = [0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 120];
-  const step = steps.find((s) => s * pps >= 70) ?? 300;
-  const minor = step / 5;
-  const seconds = (width - HEADER_W) / pps;
-
-  const ticks = [];
-  for (let t = 0; t <= seconds; t += minor) {
-    // Avoid floating point drift in the modulo test
-    const isMajor = Math.abs(t / step - Math.round(t / step)) < 1e-6;
-    ticks.push(
-      <span
-        key={t.toFixed(3)}
-        className={`ruler-tick ${isMajor ? 'major' : ''}`}
-        style={{ left: HEADER_W + t * pps }}
-      />,
-    );
-    if (isMajor) {
-      ticks.push(
-        <span key={`l${t.toFixed(3)}`} className="ruler-label" style={{ left: HEADER_W + t * pps }}>
-          {formatTime(t)}
-        </span>,
-      );
-    }
-  }
-
-  return (
-    <div
-      className="time-ruler"
-      onPointerDown={onPointerDown}
-      onPointerMove={onPointerMove}
-      onPointerUp={onPointerUp}
-    >
-      {ticks}
+      <div className="trim left" onPointerDown={(event) => onPointerDown(event, clip, track, 'trim-start')} />
+      <span>{clip.name}</span>
+      <small>{formatTime(clip.duration)}</small>
+      <div className="trim right" onPointerDown={(event) => onPointerDown(event, clip, track, 'trim-end')} />
     </div>
   );
 }

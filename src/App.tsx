@@ -4,53 +4,100 @@ import SidePanel from './components/SidePanel';
 import PreviewPanel from './components/PreviewPanel';
 import Inspector from './components/Inspector';
 import Timeline from './components/Timeline';
-import { useTimelineStore } from './stores/timelineStore';
 import { usePlaybackStore } from './stores/playbackStore';
+import { useTimelineStore } from './stores/timelineStore';
 
 export default function App() {
+  useDisablePageZoom();
   useGlobalShortcuts();
 
   return (
     <div className="app">
       <TopBar />
-      <div className="app-main">
+      <main className="app-main">
         <SidePanel />
         <PreviewPanel />
         <Inspector />
-      </div>
+      </main>
       <Timeline />
     </div>
   );
 }
 
-function useGlobalShortcuts() {
+function useDisablePageZoom(): void {
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement;
-      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) {
-        return;
-      }
-      const tl = useTimelineStore.getState();
-      const pb = usePlaybackStore.getState();
+    const preventZoom = (event: Event) => {
+      event.preventDefault();
+    };
 
-      if (e.code === 'Space') {
-        e.preventDefault();
-        pb.setPlaying(!pb.playing);
-      } else if (e.key === 'Delete' || e.key === 'Backspace') {
-        if (tl.selectedClipId) tl.deleteClip(tl.selectedClipId);
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        tl.undo();
+    const onWheel = (event: WheelEvent) => {
+      if (event.ctrlKey || event.metaKey) preventZoom(event);
+    };
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!event.ctrlKey && !event.metaKey) return;
+
+      const key = event.key.toLowerCase();
+      if (key === '+' || key === '=' || key === '-' || key === '_' || key === '0') preventZoom(event);
+    };
+
+    const onTouchMove = (event: TouchEvent) => {
+      if (event.touches.length > 1) preventZoom(event);
+    };
+
+    const options: AddEventListenerOptions = { capture: true, passive: false };
+
+    window.addEventListener('wheel', onWheel, options);
+    document.addEventListener('wheel', onWheel, options);
+    window.addEventListener('keydown', onKeyDown, options);
+    document.addEventListener('keydown', onKeyDown, options);
+    window.addEventListener('touchmove', onTouchMove, options);
+    document.addEventListener('touchmove', onTouchMove, options);
+    window.addEventListener('gesturestart', preventZoom, options);
+    window.addEventListener('gesturechange', preventZoom, options);
+    window.addEventListener('gestureend', preventZoom, options);
+
+    return () => {
+      window.removeEventListener('wheel', onWheel, { capture: true });
+      document.removeEventListener('wheel', onWheel, { capture: true });
+      window.removeEventListener('keydown', onKeyDown, { capture: true });
+      document.removeEventListener('keydown', onKeyDown, { capture: true });
+      window.removeEventListener('touchmove', onTouchMove, { capture: true });
+      document.removeEventListener('touchmove', onTouchMove, { capture: true });
+      window.removeEventListener('gesturestart', preventZoom, { capture: true });
+      window.removeEventListener('gesturechange', preventZoom, { capture: true });
+      window.removeEventListener('gestureend', preventZoom, { capture: true });
+    };
+  }, []);
+}
+
+function useGlobalShortcuts(): void {
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement;
+      if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable) return;
+
+      const playback = usePlaybackStore.getState();
+      const timeline = useTimelineStore.getState();
+
+      if (event.code === 'Space') {
+        event.preventDefault();
+        playback.toggle();
+      } else if (event.key === 'Delete' || event.key === 'Backspace') {
+        if (timeline.selectedClipId) timeline.deleteClip(timeline.selectedClipId);
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z' && !event.shiftKey) {
+        event.preventDefault();
+        timeline.undo();
       } else if (
-        ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y') ||
-        ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'z')
+        ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') ||
+        ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'z')
       ) {
-        e.preventDefault();
-        tl.redo();
-      } else if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) {
-        if (tl.selectedClipId) tl.splitClipAt(tl.selectedClipId, pb.currentTime);
-      } else if (e.key === 'Home') {
-        pb.setCurrentTime(0);
+        event.preventDefault();
+        timeline.redo();
+      } else if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey) {
+        if (timeline.selectedClipId) timeline.splitClipAt(timeline.selectedClipId, playback.currentTime);
+      } else if (event.key === 'Home') {
+        playback.seek(0);
       }
     };
     window.addEventListener('keydown', onKeyDown);

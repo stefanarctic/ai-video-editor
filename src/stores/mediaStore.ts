@@ -1,42 +1,53 @@
 import { create } from 'zustand';
-import type { MediaAsset } from '../types';
-import { mediaEngine } from '../lib/mediaEngine';
+import type { AiProvenance, MediaAsset } from '../types';
+import { mediaRuntime } from '../lib/media/mediaRuntime';
 
 interface MediaState {
   assets: MediaAsset[];
   importing: boolean;
+  error: string | null;
   importFiles: (files: File[]) => Promise<MediaAsset[]>;
   addAsset: (asset: MediaAsset) => void;
-  removeAsset: (id: string) => void;
+  addGeneratedBlob: (blob: Blob, name: string, ai: AiProvenance) => Promise<MediaAsset>;
+  removeAsset: (assetId: string) => void;
 }
 
-export const useMediaStore = create<MediaState>((set) => ({
+export const useMediaStore = create<MediaState>((set, get) => ({
   assets: [],
   importing: false,
+  error: null,
 
   importFiles: async (files) => {
-    set({ importing: true });
+    set({ importing: true, error: null });
     const imported: MediaAsset[] = [];
     try {
       for (const file of files) {
         try {
-          const asset = await mediaEngine.importFile(file);
-          imported.push(asset);
-        } catch (err) {
-          console.error(`Failed to import ${file.name}:`, err);
+          imported.push(await mediaRuntime.importFile(file));
+        } catch (error) {
+          console.error(`Failed to import ${file.name}`, error);
         }
       }
-      set((s) => ({ assets: [...s.assets, ...imported] }));
+      set((state) => ({ assets: [...state.assets, ...imported] }));
+      return imported;
+    } catch (error) {
+      set({ error: error instanceof Error ? error.message : String(error) });
+      return imported;
     } finally {
       set({ importing: false });
     }
-    return imported;
   },
 
-  addAsset: (asset) => set((s) => ({ assets: [...s.assets, asset] })),
+  addAsset: (asset) => set((state) => ({ assets: [...state.assets, asset] })),
 
-  removeAsset: (id) => {
-    mediaEngine.dispose(id);
-    set((s) => ({ assets: s.assets.filter((a) => a.id !== id) }));
+  addGeneratedBlob: async (blob, name, ai) => {
+    const asset = await mediaRuntime.addGeneratedBlob(blob, name, ai);
+    get().addAsset(asset);
+    return asset;
+  },
+
+  removeAsset: (assetId) => {
+    mediaRuntime.dispose(assetId);
+    set((state) => ({ assets: state.assets.filter((asset) => asset.id !== assetId) }));
   },
 }));
