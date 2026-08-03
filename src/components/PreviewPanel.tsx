@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import type { TimelineClip, Track } from '../types';
-import { clipEnd, sourceTimeAt } from '../types';
+import type { ProjectSettings, Track } from '../types';
+import { timelineAudio } from '../lib/media/audioPlayback';
+import { renderTimelineFrame } from '../lib/media/compositor';
 import { mediaRuntime } from '../lib/media/mediaRuntime';
 import { formatTime } from '../lib/util';
 import { usePlaybackStore } from '../stores/playbackStore';
@@ -8,10 +9,13 @@ import { useProjectStore } from '../stores/projectStore';
 import { useTimelineStore } from '../stores/timelineStore';
 
 export default function PreviewPanel() {
-  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const rangeRef = useRef<HTMLInputElement>(null);
   const isDragging = useRef(false);
   const lastTickRef = useRef<number | null>(null);
+  const renderTokenRef = useRef(0);
+  const tracksRef = useRef<Track[]>([]);
+  const projectRef = useRef<ProjectSettings | null>(null);
 
   const currentTime = usePlaybackStore((state) => state.currentTime);
   const playing = usePlaybackStore((state) => state.playing);
@@ -22,56 +26,62 @@ export default function PreviewPanel() {
   const duration = useTimelineStore((state) => state.totalDuration());
   const project = useProjectStore();
 
-  const activeVideo = findActiveVideoClip(tracks, currentTime);
-  const activeVideoAsset = activeVideo?.assetId ? mediaRuntime.getAsset(activeVideo.assetId) : null;
-  const hasTimelineVideo = tracks.some((track) =>
-    track.kind === 'video' && track.clips.some((clip) => clip.kind === 'video' && clip.assetId),
+  tracksRef.current = tracks;
+  projectRef.current = project;
+
+  const hasVisualContent = tracks.some((track) =>
+    track.kind === 'video' &&
+    !track.hidden &&
+    track.clips.some((clip) => clip.kind === 'video' || clip.kind === 'image' || clip.kind === 'text'),
   );
 
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
+  const paintPreview = (time: number, shouldPlay: boolean) => {
+    const canvas = canvasRef.current;
+    const activeProject = projectRef.current;
+    const activeTracks = tracksRef.current;
+    if (!canvas || !activeProject) return;
 
-    if (!activeVideo || !activeVideoAsset) {
-      video.pause();
-      if (video.getAttribute('src')) {
-        video.removeAttribute('src');
-        video.removeAttribute('poster');
-        video.load();
-      }
+    if (canvas.width !== activeProject.width || canvas.height !== activeProject.height) {
+      canvas.width = activeProject.width;
+      canvas.height = activeProject.height;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const token = ++renderTokenRef.current;
+
+    if (shouldPlay) {
+      // While playing, let the video elements advance and blit the current frame.
+      mediaRuntime.syncPreviewVideos(activeTracks, time, true);
+      void renderTimelineFrame(ctx, activeTracks, time, activeProject, { exactVideoSeek: false });
       return;
     }
 
-    if (video.src !== activeVideoAsset.objectUrl) {
-      video.src = activeVideoAsset.objectUrl;
-      video.poster = activeVideoAsset.thumbnailUrl ?? '';
-      video.preload = 'auto';
-      video.load();
-    } else {
-      video.poster = activeVideoAsset.thumbnailUrl ?? '';
-    }
-
-    video.playbackRate = activeVideo.speed;
-    video.style.opacity = String(activeVideo.opacity);
-    video.style.objectFit = 'contain';
-    video.style.transform = 'none';
-  }, [activeVideo, activeVideoAsset]);
+    // While paused/scrubbing, wait for each video to seek to the source time
+    // before painting — otherwise we keep showing the poster/thumbnail frame.
+    mediaRuntime.pauseAllVideos();
+    void renderTimelineFrame(ctx, activeTracks, time, activeProject, {
+      exactVideoSeek: true,
+      shouldAbort: () => token !== renderTokenRef.current,
+    });
+  };
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video || !activeVideo || !activeVideoAsset) return;
-
-    const targetTime = sourceTimeAt(activeVideo, currentTime);
-    if (Number.isFinite(targetTime) && Math.abs(video.currentTime - targetTime) > 0.08) {
-      video.currentTime = Math.max(0, targetTime);
-    }
-  }, [activeVideo, activeVideoAsset, currentTime]);
+    if (playing) return;
+    paintPreview(currentTime, false);
+  }, [currentTime, tracks, project.width, project.height, playing]);
 
   useEffect(() => {
     if (!playing) {
       lastTickRef.current = null;
+      mediaRuntime.pauseAllVideos();
+      timelineAudio.stop();
+      paintPreview(usePlaybackStore.getState().currentTime, false);
       return;
     }
+
+    void timelineAudio.play(tracksRef.current, usePlaybackStore.getState().currentTime);
 
     let raf = 0;
     const tick = (now: number) => {
@@ -86,6 +96,7 @@ export default function PreviewPanel() {
         if (rangeRef.current && !isDragging.current) {
           rangeRef.current.value = String(next);
         }
+        paintPreview(next, true);
         if (duration > 0 && next >= duration) {
           setPlaying(false);
           return;
@@ -98,23 +109,15 @@ export default function PreviewPanel() {
     return () => {
       window.cancelAnimationFrame(raf);
       lastTickRef.current = null;
+      timelineAudio.stop();
+      mediaRuntime.pauseAllVideos();
     };
   }, [duration, playing, setClockTime, setPlaying]);
 
   useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (playing && activeVideoAsset) {
-      void video.play().catch(() => undefined);
-    } else {
-      video.pause();
-    }
-  }, [activeVideoAsset, playing]);
-
-  useEffect(() => {
-    const video = videoRef.current;
     const rangeSlider = rangeRef.current;
-    if (!video || !rangeSlider) return;
+    const canvas = canvasRef.current;
+    if (!rangeSlider || !canvas) return;
 
     const setSliderBounds = () => {
       rangeSlider.min = '0';
@@ -123,28 +126,9 @@ export default function PreviewPanel() {
       if (!isDragging.current) {
         rangeSlider.value = String(usePlaybackStore.getState().currentTime || 0);
       }
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
-        video.width = video.videoWidth;
-        video.height = video.videoHeight;
-      }
     };
 
-    const syncVideoToPlayhead = () => {
-      const time = usePlaybackStore.getState().currentTime;
-      const clip = findActiveVideoClip(useTimelineStore.getState().tracks, time);
-      if (clip) video.currentTime = sourceTimeAt(clip, time);
-    };
-
-    const onLoadedMetadata = () => {
-      syncVideoToPlayhead();
-      setSliderBounds();
-    };
-
-    const onCanPlay = () => {
-      if (video.paused) syncVideoToPlayhead();
-    };
-
-    const onVideoClick = () => {
+    const onCanvasClick = () => {
       setPlaying(!usePlaybackStore.getState().playing);
     };
 
@@ -154,10 +138,13 @@ export default function PreviewPanel() {
 
     const onInput = () => {
       const time = parseFloat(rangeSlider.value);
-      if (!Number.isNaN(time)) {
-        seek(time);
-        const clip = findActiveVideoClip(useTimelineStore.getState().tracks, time);
-        if (clip) video.currentTime = sourceTimeAt(clip, time);
+      if (Number.isNaN(time)) return;
+      seek(time);
+      const wasPlaying = usePlaybackStore.getState().playing;
+      paintPreview(time, wasPlaying);
+      if (wasPlaying) {
+        timelineAudio.stop();
+        void timelineAudio.play(tracksRef.current, time);
       }
     };
 
@@ -165,19 +152,14 @@ export default function PreviewPanel() {
       isDragging.current = false;
     };
 
-    video.addEventListener('loadedmetadata', onLoadedMetadata);
-    video.addEventListener('canplay', onCanPlay);
-    video.addEventListener('click', onVideoClick);
+    canvas.addEventListener('click', onCanvasClick);
     rangeSlider.addEventListener('pointerdown', onPointerDown);
     rangeSlider.addEventListener('input', onInput);
     document.addEventListener('pointerup', onPointerUp);
-
     setSliderBounds();
 
     return () => {
-      video.removeEventListener('loadedmetadata', onLoadedMetadata);
-      video.removeEventListener('canplay', onCanPlay);
-      video.removeEventListener('click', onVideoClick);
+      canvas.removeEventListener('click', onCanvasClick);
       rangeSlider.removeEventListener('pointerdown', onPointerDown);
       rangeSlider.removeEventListener('input', onInput);
       document.removeEventListener('pointerup', onPointerUp);
@@ -193,16 +175,13 @@ export default function PreviewPanel() {
     <section className="preview-panel">
       <div className="preview-stage">
         <div className="preview-frame" style={{ aspectRatio: `${project.width} / ${project.height}` }}>
-          <video
-            ref={videoRef}
-            className={`preview-video ${activeVideoAsset ? 'visible' : ''}`}
-            preload="auto"
-            poster={activeVideoAsset?.thumbnailUrl ?? undefined}
-            playsInline
+          <canvas
+            ref={canvasRef}
+            className={`preview-canvas ${hasVisualContent ? 'visible' : ''}`}
+            width={project.width}
+            height={project.height}
           />
-          {!activeVideoAsset && !hasTimelineVideo && (
-            <div className="preview-empty">Add a video clip to the timeline.</div>
-          )}
+          {!hasVisualContent && <div className="preview-empty" aria-hidden="true" />}
         </div>
       </div>
       <div className="transport">
@@ -236,15 +215,4 @@ export default function PreviewPanel() {
       </div>
     </section>
   );
-}
-
-function findActiveVideoClip(tracks: Track[], time: number): TimelineClip | null {
-  for (const track of tracks) {
-    if (track.kind !== 'video' || track.hidden) continue;
-    const clip = track.clips.find((item) =>
-      item.kind === 'video' && item.assetId && time >= item.start && time < clipEnd(item),
-    );
-    if (clip) return clip;
-  }
-  return null;
 }

@@ -175,7 +175,7 @@ class MediaRuntime {
     }
   }
 
-  syncPreviewVideos(tracks: Track[], timelineTime: number): void {
+  syncPreviewVideos(tracks: Track[], timelineTime: number, playing = false): void {
     const active = new Set<string>();
 
     for (const track of tracks) {
@@ -187,15 +187,24 @@ class MediaRuntime {
         const record = this.records.get(clip.assetId);
         if (!record?.video) continue;
         const video = record.video;
-        const sourceTime = Math.min(
-          Math.max(0, sourceTimeAt(clip, timelineTime)),
-          Math.max(0, video.duration - 0.01),
-        );
+        const rawSourceTime = Math.max(0, sourceTimeAt(clip, timelineTime));
+        const maxSourceTime = Number.isFinite(video.duration)
+          ? Math.max(0, video.duration - 0.01)
+          : rawSourceTime;
+        const sourceTime = Math.min(rawSourceTime, maxSourceTime);
 
         active.add(clip.assetId);
         video.muted = true;
         video.playsInline = true;
         video.playbackRate = clip.speed;
+
+        if (!playing) {
+          if (!video.paused) video.pause();
+          if (!video.seeking && Math.abs(video.currentTime - sourceTime) > 0.04) {
+            video.currentTime = sourceTime;
+          }
+          continue;
+        }
 
         if (video.paused || video.ended) {
           if (Math.abs(video.currentTime - sourceTime) > 0.05) {
@@ -425,29 +434,43 @@ async function makeVideoThumbnail(
 export function seekMedia(element: HTMLMediaElement, time: number): Promise<void> {
   const duration = Number.isFinite(element.duration) ? element.duration : time;
   const safeTime = Math.min(Math.max(0, time), Math.max(0, duration - 0.01));
-  if (Math.abs(element.currentTime - safeTime) < 0.02 && element.readyState >= 2) {
-    return Promise.resolve();
-  }
   if (Math.abs(element.currentTime - safeTime) < 0.02) {
     return waitForFrame(element);
   }
 
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timeout);
+      cleanup();
+      fn();
+    };
     const cleanup = () => {
       element.removeEventListener('seeked', onSeeked);
       element.removeEventListener('error', onError);
     };
     const onSeeked = () => {
-      cleanup();
-      waitForFrame(element).then(resolve, reject);
+      finish(() => {
+        waitForFrame(element).then(resolve, reject);
+      });
     };
     const onError = () => {
-      cleanup();
-      reject(new Error('Could not seek media.'));
+      finish(() => reject(new Error('Could not seek media.')));
     };
-    element.addEventListener('seeked', onSeeked, { once: true });
+    const timeout = window.setTimeout(() => {
+      finish(() => {
+        waitForFrame(element).then(resolve, resolve);
+      });
+    }, 2000);
+    element.addEventListener('seeked', onSeeked);
     element.addEventListener('error', onError, { once: true });
-    element.currentTime = safeTime;
+    try {
+      element.currentTime = safeTime;
+    } catch {
+      finish(() => reject(new Error('Could not seek media.')));
+    }
   });
 }
 
@@ -458,6 +481,7 @@ function waitForFrame(element: HTMLMediaElement): Promise<void> {
       element.removeEventListener('loadeddata', onReady);
       element.removeEventListener('canplay', onReady);
       element.removeEventListener('error', onError);
+      window.clearTimeout(timeout);
     };
     const onReady = () => {
       cleanup();
@@ -467,6 +491,10 @@ function waitForFrame(element: HTMLMediaElement): Promise<void> {
       cleanup();
       reject(new Error('Could not decode a media frame.'));
     };
+    const timeout = window.setTimeout(() => {
+      cleanup();
+      resolve();
+    }, 500);
     element.addEventListener('loadeddata', onReady, { once: true });
     element.addEventListener('canplay', onReady, { once: true });
     element.addEventListener('error', onError, { once: true });

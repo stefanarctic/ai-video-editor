@@ -8,6 +8,8 @@ interface RenderOptions {
   exactVideoSeek?: boolean;
   skipVideo?: boolean;
   transparentBackground?: boolean;
+  /** Return true to abandon this render after seeks (e.g. a newer scrub started). */
+  shouldAbort?: () => boolean;
 }
 
 export async function renderTimelineFrame(
@@ -17,31 +19,60 @@ export async function renderTimelineFrame(
   project: ProjectSettings,
   options: RenderOptions = {},
 ): Promise<void> {
+  const visualTracks = tracks.filter((track) => track.kind === 'video' && !track.hidden);
+  const activeClips: TimelineClip[] = [];
+  for (let i = visualTracks.length - 1; i >= 0; i--) {
+    for (const clip of visualTracks[i].clips) {
+      if (time >= clip.start && time < clipEnd(clip)) {
+        activeClips.push(clip);
+      }
+    }
+  }
+
+  // Seek first when exact frames are required, then paint in one synchronous
+  // pass so concurrent preview frames cannot interleave canvas transforms.
+  if (options.exactVideoSeek && !options.skipVideo) {
+    await Promise.all(
+      activeClips.map(async (clip) => {
+        if (clip.kind !== 'video' || !clip.assetId) return;
+        const video = mediaRuntime.getVideo(clip.assetId);
+        if (!video) return;
+        video.pause();
+        await seekMedia(video, sourceTimeAt(clip, time)).catch(() => undefined);
+      }),
+    );
+  }
+
+  if (options.shouldAbort?.()) return;
+  paintTimelineFrame(ctx, activeClips, project, options);
+}
+
+function paintTimelineFrame(
+  ctx: Canvas2D,
+  clips: TimelineClip[],
+  project: ProjectSettings,
+  options: RenderOptions,
+): void {
   ctx.save();
   if (options.transparentBackground) {
     ctx.clearRect(0, 0, project.width, project.height);
   } else {
-    ctx.fillStyle = '#05060a';
+    ctx.fillStyle = '#000000';
     ctx.fillRect(0, 0, project.width, project.height);
   }
 
-  const visualTracks = tracks.filter((track) => track.kind === 'video' && !track.hidden);
-  for (let i = visualTracks.length - 1; i >= 0; i--) {
-    const activeClips = visualTracks[i].clips.filter((clip) => time >= clip.start && time < clipEnd(clip));
-    for (const clip of activeClips) {
-      await drawClip(ctx, clip, time, project, options);
-    }
+  for (const clip of clips) {
+    drawClip(ctx, clip, project, options);
   }
   ctx.restore();
 }
 
-async function drawClip(
+function drawClip(
   ctx: Canvas2D,
   clip: TimelineClip,
-  time: number,
   project: ProjectSettings,
   options: RenderOptions,
-): Promise<void> {
+): void {
   ctx.save();
   ctx.globalAlpha = clip.opacity;
   ctx.translate(project.width / 2 + clip.transform.x, project.height / 2 + clip.transform.y);
@@ -54,22 +85,14 @@ async function drawClip(
     const image = mediaRuntime.getImage(clip.assetId);
     if (image) drawMedia(ctx, image, clip, project);
   } else if (clip.kind === 'video' && clip.assetId) {
-    if (options.skipVideo) {
-      ctx.restore();
-      return;
-    }
-    const video = mediaRuntime.getVideo(clip.assetId);
-    if (video) {
-      await prepareVideo(video, sourceTimeAt(clip, time), options.exactVideoSeek ?? false);
-      if (video.readyState >= 2) {
+    if (!options.skipVideo) {
+      const video = mediaRuntime.getVideo(clip.assetId);
+      if (video && video.readyState >= 2 && video.videoWidth > 0 && video.videoHeight > 0) {
         drawMedia(ctx, video, clip, project);
       } else {
         const poster = mediaRuntime.getPoster(clip.assetId);
         if (poster) drawMedia(ctx, poster, clip, project);
       }
-    } else {
-      const poster = mediaRuntime.getPoster(clip.assetId);
-      if (poster) drawMedia(ctx, poster, clip, project);
     }
   }
 
@@ -113,17 +136,6 @@ function drawMedia(ctx: Canvas2D, source: CanvasImageSource, clip: TimelineClip,
   const drawWidth = width * fit;
   const drawHeight = height * fit;
   ctx.drawImage(source, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
-}
-
-async function prepareVideo(
-  video: HTMLVideoElement,
-  sourceTime: number,
-  exact: boolean,
-): Promise<void> {
-  if (exact) {
-    video.pause();
-    await seekMedia(video, sourceTime).catch(() => undefined);
-  }
 }
 
 function sourceSize(source: CanvasImageSource): { width: number; height: number } {
