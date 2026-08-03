@@ -1,10 +1,13 @@
 import type { AiProvenance, MediaAsset, MediaKind, Track } from '../../types';
 import { clipEnd, sourceTimeAt } from '../../types';
 import { uid } from '../util';
+import type { StoredMediaRecord } from './mediaDb';
+import { deleteMediaRecord, putMediaRecord } from './mediaDb';
 
 interface RuntimeRecord {
   asset: MediaAsset;
   blob: Blob;
+  thumbnailBlob: Blob | null;
   image: HTMLImageElement | null;
   poster: HTMLImageElement | null;
   video: HTMLVideoElement | null;
@@ -21,10 +24,12 @@ class MediaRuntime {
     const objectUrl = URL.createObjectURL(file);
 
     try {
-      if (kind === 'image') {
-        return await this.importImage(file, objectUrl, ai);
-      }
-      return await this.importTimedMedia(file, objectUrl, kind, ai);
+      const asset =
+        kind === 'image'
+          ? await this.importImage(file, objectUrl, ai)
+          : await this.importTimedMedia(file, objectUrl, kind, ai);
+      await this.persistRecord(asset.id);
+      return asset;
     } catch (error) {
       URL.revokeObjectURL(objectUrl);
       throw error;
@@ -34,6 +39,104 @@ class MediaRuntime {
   addGeneratedBlob(blob: Blob, name: string, ai: AiProvenance): Promise<MediaAsset> {
     const file = new File([blob], name, { type: blob.type });
     return this.importFile(file, ai);
+  }
+
+  async restoreStored(stored: StoredMediaRecord): Promise<MediaAsset> {
+    if (this.records.has(stored.id)) {
+      return this.records.get(stored.id)!.asset;
+    }
+
+    const objectUrl = URL.createObjectURL(stored.blob);
+    const thumbnailUrl =
+      stored.thumbnailBlob != null
+        ? URL.createObjectURL(stored.thumbnailBlob)
+        : stored.kind === 'image'
+          ? objectUrl
+          : null;
+
+    try {
+      if (stored.kind === 'image') {
+        const image = await loadImage(objectUrl);
+        const asset: MediaAsset = {
+          id: stored.id,
+          name: stored.name,
+          kind: 'image',
+          duration: stored.duration,
+          width: stored.width || image.naturalWidth,
+          height: stored.height || image.naturalHeight,
+          hasAudio: false,
+          size: stored.size,
+          objectUrl,
+          thumbnailUrl: thumbnailUrl ?? objectUrl,
+          ai: stored.ai,
+        };
+        this.records.set(asset.id, {
+          asset,
+          blob: stored.blob,
+          thumbnailBlob: stored.thumbnailBlob,
+          image,
+          poster: image,
+          video: null,
+          audioBuffer: null,
+          audioPromise: null,
+        });
+        logObjectUrls(asset);
+        return asset;
+      }
+
+      const element =
+        stored.kind === 'video' ? document.createElement('video') : document.createElement('audio');
+      element.preload = stored.kind === 'video' ? 'auto' : 'metadata';
+      element.crossOrigin = 'anonymous';
+      element.src = objectUrl;
+      if (element instanceof HTMLVideoElement) {
+        element.muted = true;
+        element.playsInline = true;
+      }
+      element.load();
+      await waitForMetadata(element);
+
+      const video = element instanceof HTMLVideoElement ? element : null;
+      let resolvedThumbnailUrl = thumbnailUrl;
+      let thumbnailBlob = stored.thumbnailBlob;
+      if (!resolvedThumbnailUrl && video) {
+        const made = await makeVideoThumbnail(video, stored.duration || element.duration);
+        resolvedThumbnailUrl = made?.url ?? null;
+        thumbnailBlob = made?.blob ?? null;
+      }
+      const poster = resolvedThumbnailUrl ? await loadImage(resolvedThumbnailUrl).catch(() => null) : null;
+
+      const asset: MediaAsset = {
+        id: stored.id,
+        name: stored.name,
+        kind: stored.kind,
+        duration: stored.duration || (Number.isFinite(element.duration) ? element.duration : 0),
+        width: stored.width || video?.videoWidth || 0,
+        height: stored.height || video?.videoHeight || 0,
+        hasAudio: stored.hasAudio,
+        size: stored.size,
+        objectUrl,
+        thumbnailUrl: resolvedThumbnailUrl,
+        ai: stored.ai,
+      };
+
+      this.records.set(asset.id, {
+        asset,
+        blob: stored.blob,
+        thumbnailBlob,
+        image: null,
+        poster,
+        video,
+        audioBuffer: null,
+        audioPromise: null,
+      });
+      logObjectUrls(asset);
+      return asset;
+    } catch (error) {
+      URL.revokeObjectURL(objectUrl);
+      if (thumbnailUrl && thumbnailUrl !== objectUrl) URL.revokeObjectURL(thumbnailUrl);
+      throw error;
+    }
   }
 
   getAsset(assetId: string): MediaAsset | undefined {
@@ -146,6 +249,32 @@ class MediaRuntime {
     record.video?.removeAttribute('src');
     record.video?.load();
     this.records.delete(assetId);
+    void deleteMediaRecord(assetId).catch((error) => {
+      console.warn(`Could not delete persisted media ${assetId}`, error);
+    });
+  }
+
+  private async persistRecord(assetId: string): Promise<void> {
+    const record = this.records.get(assetId);
+    if (!record) return;
+    try {
+      await putMediaRecord({
+        id: record.asset.id,
+        name: record.asset.name,
+        kind: record.asset.kind,
+        duration: record.asset.duration,
+        width: record.asset.width,
+        height: record.asset.height,
+        hasAudio: record.asset.hasAudio,
+        size: record.asset.size,
+        mimeType: record.blob.type || 'application/octet-stream',
+        ai: record.asset.ai,
+        blob: record.blob,
+        thumbnailBlob: record.thumbnailBlob,
+      });
+    } catch (error) {
+      console.warn(`Could not persist media ${record.asset.name}`, error);
+    }
   }
 
   private async importImage(file: File, objectUrl: string, ai: AiProvenance | null): Promise<MediaAsset> {
@@ -166,6 +295,7 @@ class MediaRuntime {
     this.records.set(asset.id, {
       asset,
       blob: file,
+      thumbnailBlob: null,
       image,
       poster: image,
       video: null,
@@ -195,7 +325,8 @@ class MediaRuntime {
     await waitForMetadata(element);
     const duration = Number.isFinite(element.duration) ? element.duration : 0;
     const video = element instanceof HTMLVideoElement ? element : null;
-    const thumbnailUrl = video ? await makeVideoThumbnail(video, duration) : null;
+    const thumbnail = video ? await makeVideoThumbnail(video, duration) : null;
+    const thumbnailUrl = thumbnail?.url ?? null;
     const poster = thumbnailUrl ? await loadImage(thumbnailUrl).catch(() => null) : null;
     const asset: MediaAsset = {
       id: uid('asset_'),
@@ -214,6 +345,7 @@ class MediaRuntime {
     this.records.set(asset.id, {
       asset,
       blob: file,
+      thumbnailBlob: thumbnail?.blob ?? null,
       image: null,
       poster,
       video,
@@ -268,7 +400,10 @@ function waitForMetadata(element: HTMLMediaElement): Promise<void> {
   });
 }
 
-async function makeVideoThumbnail(video: HTMLVideoElement, duration: number): Promise<string | null> {
+async function makeVideoThumbnail(
+  video: HTMLVideoElement,
+  duration: number,
+): Promise<{ url: string; blob: Blob } | null> {
   if (!video.videoWidth || !video.videoHeight) return null;
   const targetTime = Math.min(Math.max(0.05, duration * 0.08), Math.max(0.05, duration - 0.05));
   await seekMedia(video, targetTime).catch(() => undefined);
@@ -279,7 +414,11 @@ async function makeVideoThumbnail(video: HTMLVideoElement, duration: number): Pr
   canvas.height = height;
   canvas.getContext('2d')?.drawImage(video, 0, 0, width, height);
   return await new Promise((resolve) => {
-    canvas.toBlob((blob) => resolve(blob ? URL.createObjectURL(blob) : null), 'image/jpeg', 0.72);
+    canvas.toBlob(
+      (blob) => resolve(blob ? { url: URL.createObjectURL(blob), blob } : null),
+      'image/jpeg',
+      0.72,
+    );
   });
 }
 

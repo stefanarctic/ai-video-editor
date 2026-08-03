@@ -4,12 +4,14 @@ import SidePanel from './components/SidePanel';
 import PreviewPanel from './components/PreviewPanel';
 import Inspector from './components/Inspector';
 import Timeline from './components/Timeline';
+import { useMediaStore } from './stores/mediaStore';
 import { usePlaybackStore } from './stores/playbackStore';
 import { useTimelineStore } from './stores/timelineStore';
 
 export default function App() {
   useDisablePageZoom();
   useGlobalShortcuts();
+  useHydrateMedia();
 
   return (
     <div className="app">
@@ -22,6 +24,12 @@ export default function App() {
       <Timeline />
     </div>
   );
+}
+
+function useHydrateMedia(): void {
+  useEffect(() => {
+    void useMediaStore.getState().hydrate();
+  }, []);
 }
 
 function useDisablePageZoom(): void {

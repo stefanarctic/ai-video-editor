@@ -188,12 +188,23 @@ export default function PreviewPanel() {
         </div>
       </div>
       <div className="transport">
-        <button onClick={() => seek(0)}>Start</button>
-        <button className="primary" onClick={() => setPlaying(!playing)}>
-          {playing ? 'Pause' : 'Play'}
+        <button
+          className="play-toggle"
+          onClick={() => setPlaying(!playing)}
+          aria-label={playing ? 'Pause' : 'Play'}
+          title={playing ? 'Pause' : 'Play'}
+        >
+          {playing ? (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <rect x="3" y="2" width="3.5" height="12" rx="0.5" fill="currentColor" />
+              <rect x="9.5" y="2" width="3.5" height="12" rx="0.5" fill="currentColor" />
+            </svg>
+          ) : (
+            <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+              <path d="M4 2.5v11l9.5-5.5L4 2.5z" fill="currentColor" />
+            </svg>
+          )}
         </button>
-        <button onClick={() => seek(Math.max(0, currentTime - 1))}>-1s</button>
-        <button onClick={() => seek(currentTime + 1)}>+1s</button>
         <input
           ref={rangeRef}
           className="preview-range"
