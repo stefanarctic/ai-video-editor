@@ -31,6 +31,7 @@ interface TimelineState {
   addTextClip: (start: number, text?: string, duration?: number, caption?: boolean, commit?: boolean) => string | null;
   addCaptionSegments: (segments: CaptionSegment[]) => void;
   replaceTracks: (tracks: Track[]) => void;
+  loadTracks: (tracks: Track[], selectedClipId?: string | null) => void;
   moveClip: (clipId: string, newStart: number, newTrackId?: string) => void;
   trimClip: (clipId: string, edge: 'start' | 'end', newTime: number) => void;
   splitClipAt: (clipId: string, time: number) => void;
@@ -191,6 +192,14 @@ export const useTimelineStore = create<TimelineState>((set, get) => ({
     get().commit();
     set({ tracks: cloneTracks(tracks), selectedClipId: null, future: [] });
   },
+
+  loadTracks: (tracks, selectedClipId = null) =>
+    set({
+      tracks: cloneTracks(tracks),
+      selectedClipId,
+      past: [],
+      future: [],
+    }),
 
   moveClip: (clipId, newStart, newTrackId) =>
     set((state) => {

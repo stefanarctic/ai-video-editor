@@ -4,6 +4,7 @@ import SidePanel from './components/SidePanel';
 import PreviewPanel from './components/PreviewPanel';
 import Inspector from './components/Inspector';
 import Timeline from './components/Timeline';
+import { loadProjectFromStorage, startProjectAutosave } from './lib/projectPersistence';
 import { useMediaStore } from './stores/mediaStore';
 import { usePlaybackStore } from './stores/playbackStore';
 import { useTimelineStore } from './stores/timelineStore';
@@ -11,7 +12,7 @@ import { useTimelineStore } from './stores/timelineStore';
 export default function App() {
   useDisablePageZoom();
   useGlobalShortcuts();
-  useHydrateMedia();
+  useProjectPersistence();
 
   return (
     <div className="app">
@@ -26,9 +27,23 @@ export default function App() {
   );
 }
 
-function useHydrateMedia(): void {
+function useProjectPersistence(): void {
   useEffect(() => {
-    void useMediaStore.getState().hydrate();
+    let cancelled = false;
+    let stopAutosave: (() => void) | undefined;
+
+    async function boot() {
+      await useMediaStore.getState().hydrate();
+      if (cancelled) return;
+      loadProjectFromStorage();
+      stopAutosave = startProjectAutosave();
+    }
+
+    void boot();
+    return () => {
+      cancelled = true;
+      stopAutosave?.();
+    };
   }, []);
 }
 

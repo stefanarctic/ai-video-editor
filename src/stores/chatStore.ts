@@ -7,6 +7,7 @@ interface ChatState {
   busy: boolean;
   setBusy: (busy: boolean) => void;
   addMessage: (role: ChatMessage['role'], content: string) => void;
+  loadMessages: (messages: ChatMessage[]) => void;
   clear: () => void;
 }
 
@@ -28,5 +29,6 @@ export const useChatStore = create<ChatState>((set) => ({
         { id: uid('msg_'), role, content, createdAt: Date.now() },
       ],
     })),
+  loadMessages: (messages) => set({ messages: structuredClone(messages), busy: false }),
   clear: () => set({ messages: [], busy: false }),
 }));

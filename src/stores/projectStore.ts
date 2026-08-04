@@ -4,6 +4,7 @@ import type { ProjectSettings } from '../types';
 interface ProjectState extends ProjectSettings {
   setName: (name: string) => void;
   setFormat: (format: Pick<ProjectSettings, 'width' | 'height' | 'fps'>) => void;
+  load: (settings: ProjectSettings) => void;
 }
 
 export const useProjectStore = create<ProjectState>((set) => ({
@@ -13,4 +14,5 @@ export const useProjectStore = create<ProjectState>((set) => ({
   fps: 30,
   setName: (name) => set({ name }),
   setFormat: (format) => set(format),
+  load: (settings) => set(settings),
 }));

@@ -1,4 +1,6 @@
-# AI Video Editor Rebuild Summary
+# AI Video Editor — MVP Rebuild Summary
+
+Internal notes on the core rebuild. See [README.md](./README.md) for the product overview.
 
 ## Goal
 
