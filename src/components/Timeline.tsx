@@ -269,10 +269,32 @@ function TrackHeader({ track }: { track: Track }) {
   return (
     <div className="track-header">
       <strong>{track.name}</strong>
-      <div>
-        <button onClick={() => toggleTrackMuted(track.id)}>{track.muted ? 'Unmute' : 'Mute'}</button>
-        {track.kind === 'video' && <button onClick={() => toggleTrackHidden(track.id)}>{track.hidden ? 'Show' : 'Hide'}</button>}
-        <button onClick={() => removeTrack(track.id)}>x</button>
+      <div className="track-controls">
+        <button
+          type="button"
+          className={track.muted ? 'on' : undefined}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => toggleTrackMuted(track.id)}
+        >
+          {track.muted ? 'Unmute' : 'Mute'}
+        </button>
+        {track.kind === 'video' && (
+          <button
+            type="button"
+            className={track.hidden ? 'on' : undefined}
+            onPointerDown={(event) => event.stopPropagation()}
+            onClick={() => toggleTrackHidden(track.id)}
+          >
+            {track.hidden ? 'Show' : 'Hide'}
+          </button>
+        )}
+        <button
+          type="button"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => removeTrack(track.id)}
+        >
+          x
+        </button>
       </div>
     </div>
   );

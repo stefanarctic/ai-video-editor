@@ -74,14 +74,28 @@ export default function PreviewPanel() {
 
   useEffect(() => {
     if (!playing) {
+      timelineAudio.stop();
+      return;
+    }
+    void timelineAudio.play(tracksRef.current, usePlaybackStore.getState().currentTime);
+    return () => {
+      timelineAudio.stop();
+    };
+  }, [playing]);
+
+  // Keep Web Audio gains in sync when mute (or track list) changes mid-playback.
+  useEffect(() => {
+    if (!playing) return;
+    timelineAudio.applyMuteState(tracks);
+  }, [tracks, playing]);
+
+  useEffect(() => {
+    if (!playing) {
       lastTickRef.current = null;
       mediaRuntime.pauseAllVideos();
-      timelineAudio.stop();
       paintPreview(usePlaybackStore.getState().currentTime, false);
       return;
     }
-
-    void timelineAudio.play(tracksRef.current, usePlaybackStore.getState().currentTime);
 
     let raf = 0;
     const tick = (now: number) => {
@@ -109,7 +123,6 @@ export default function PreviewPanel() {
     return () => {
       window.cancelAnimationFrame(raf);
       lastTickRef.current = null;
-      timelineAudio.stop();
       mediaRuntime.pauseAllVideos();
     };
   }, [duration, playing, setClockTime, setPlaying]);
